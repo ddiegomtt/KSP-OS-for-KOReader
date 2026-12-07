@@ -36,18 +36,73 @@ local function mapConfigTabIcon(icon_str, idx, total)
     return fallback[fi], names[fi]
 end
 
-local function mapTopTabIcon(icon_str, idx)
-    local s = tostring(icon_str or ""):lower()
-    if s:find("typeset") or s:find("text") then return "ic_font", "Texto" end
-    if s:find("setting") then return "sub_setting", "Ajustes" end
-    if s:find("tool") then return "cat_settings", "Herramientas" end
-    if s:find("search") then return "ic_search", "Buscar" end
-    if s:find("file") or s:find("browser") or s:find("book") then return "cat_library", "Documento" end
-    if s:find("menu") or s:find("more") then return "ic_more", "Sistema" end
-    local fallback = { "ic_toc", "ic_font", "sub_setting", "cat_settings", "ic_search", "cat_library", "ic_more" }
-    local names    = { "Documento", "Texto", "Ajustes", "Herramientas", "Buscar", "Archivo", "Más" }
-    local fi = ((idx - 1) % #fallback) + 1
-    return fallback[fi], names[fi]
+local function countTabEntries(tab)
+    if type(tab) ~= "table" then return 0 end
+    local n = 0
+    for _, entry in ipairs(tab) do
+        if type(entry) == "table" then
+            local title = nil
+            if type(entry.text_func) == "function" then
+                local ok_t, val = pcall(entry.text_func)
+                if ok_t then title = val end
+            else
+                title = entry.text
+            end
+            if title and title ~= "" and title ~= "KOMenu:separator" then
+                n = n + 1
+            end
+        end
+    end
+    return n
+end
+
+local TOP_ICON_FALLBACKS = { "ic_view", "cat_collections", "ic_info", "ic_tone", "sub_folder", "cat_reading", "ic_margin", "ic_crop" }
+
+local function isCanonicalTopTab(tab)
+    local id = tostring(tab and tab.id or ""):lower()
+    return id == "navi" or id == "typeset" or id == "setting" or id == "tools"
+        or id == "search" or id == "filemanager" or id == "main"
+end
+
+local function resolveTopTabIcon(tab, is_action)
+    local id = tostring(tab and tab.id or ""):lower()
+    local s  = tostring(tab and tab.icon or ""):lower()
+
+    if id == "navi" or s:find("navi", 1, true) or s:find("toc", 1, true) then
+        return "ic_toc", "Navegación"
+    end
+    if id == "typeset" or s:find("typeset", 1, true) or s:find("text", 1, true) or s:find("font", 1, true) then
+        return "ic_font", "Texto"
+    end
+    if id == "setting" or (not is_action and (s:find("setting", 1, true) or s:find("gear", 1, true))) then
+        return "sub_setting", "Ajustes"
+    end
+    if id == "tools" or s:find("tool", 1, true) then
+        return "cat_settings", "Herramientas"
+    end
+    if id == "search" or s:find("search", 1, true) then
+        return "ic_search", "Buscar"
+    end
+    if id == "filemanager" or s:find("file", 1, true) or s:find("browser", 1, true) then
+        return "cat_library", "Biblioteca"
+    end
+    if id == "main" or s:find("menu", 1, true) or s:find("more", 1, true) then
+        return "ic_more", "Sistema"
+    end
+    if s:find("crop", 1, true) then return "ic_crop", "Recorte" end
+    if s:find("rotat", 1, true) then return "ic_rotate", "Rotación" end
+    if s:find("contrast", 1, true) or s:find("tone", 1, true) or s:find("light", 1, true) or s:find("bright", 1, true) then
+        return "ic_tone", "Pantalla"
+    end
+    if s:find("page", 1, true) or s:find("margin", 1, true) then return "ic_margin", "Página" end
+    if s:find("view", 1, true) or s:find("layout", 1, true) then return "ic_view", "Vista" end
+    if s:find("plus", 1, true) or s:find("home", 1, true) or s:find("star", 1, true) or s:find("fav", 1, true) then
+        return "cat_collections", "Accesos"
+    end
+
+    local custom_lbl = (tab and type(tab.text) == "string" and tab.text ~= "" and tab.text)
+        or (is_action and "Atajo" or "Extra")
+    return is_action and "ic_view" or "ic_info", custom_lbl
 end
 
 local function getDocHeaderInfo(ui)
@@ -439,7 +494,77 @@ local PSPReaderTopMenu = InputContainer:extend{
 function PSPReaderTopMenu:init()
     self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
     self.theme = EXMBTheme:new(self.plugin_path)
-    self.tab_index = math.max(1, math.min(self.tab_index or 1, self.tab_item_table and #self.tab_item_table or 1))
+
+    -- Filtrar pestañas vacías sin acción y detectar pestañas de acción directa (como appbar.filebrowser / Biblioteca)
+    self.visible_tabs = {}
+    for orig_idx, tab in ipairs(self.tab_item_table or {}) do
+        if type(tab) == "table" then
+            local n_entries = countTabEntries(tab)
+            local has_cb = (type(tab.callback) == "function")
+            if n_entries > 0 or has_cb then
+                table.insert(self.visible_tabs, {
+                    orig_idx = orig_idx,
+                    tab = tab,
+                    is_action = (n_entries == 0 and has_cb),
+                    is_canonical = isCanonicalTopTab(tab),
+                })
+            end
+        end
+    end
+
+    -- Asignar iconos y etiquetas en 2 pasadas (primero pestañas canónicas, luego extras) para garantizar CERO duplicados
+    local used_icons = {}
+    for _, vt in ipairs(self.visible_tabs) do
+        if vt.is_canonical then
+            local ic, lbl = resolveTopTabIcon(vt.tab, vt.is_action)
+            vt.icon_name = ic
+            vt.label = lbl
+            used_icons[ic] = true
+        end
+    end
+    for _, vt in ipairs(self.visible_tabs) do
+        if not vt.is_canonical then
+            local ic, lbl = resolveTopTabIcon(vt.tab, vt.is_action)
+            if used_icons[ic] then
+                for _, cand in ipairs(TOP_ICON_FALLBACKS) do
+                    if not used_icons[cand] then
+                        ic = cand
+                        break
+                    end
+                end
+                if lbl == "Ajustes" or lbl == "Texto" then
+                    lbl = vt.is_action and "Atajo" or "Extra"
+                end
+            end
+            vt.icon_name = ic
+            vt.label = lbl
+            used_icons[ic] = true
+        end
+    end
+
+    -- Seleccionar siempre una pestaña real con lista (nunca abrir en blanco ni auto-disparar un atajo de acción)
+    local req_orig = self.tab_index or 1
+    local chosen_vis = nil
+    for i, vt in ipairs(self.visible_tabs) do
+        if vt.orig_idx == req_orig and not vt.is_action and vt.tab.remember ~= false then
+            chosen_vis = i
+            break
+        end
+    end
+    if not chosen_vis then
+        for i, vt in ipairs(self.visible_tabs) do
+            if not vt.is_action then
+                chosen_vis = i
+                break
+            end
+        end
+    end
+    self.tab_index = chosen_vis or 1
+    local cur_vt = self.visible_tabs[self.tab_index]
+    self.last_orig_index = (cur_vt and cur_vt.orig_idx) or 1
+    -- Compatibilidad nativa con ReaderMenu:onCloseReaderMenu() que lee self.menu_container[1].last_index
+    self[1] = { last_index = self.last_orig_index }
+
     self.drill_stack = {}
     self.page_offset = 0
     self.focus_idx = 1
@@ -453,19 +578,56 @@ end
 
 function PSPReaderTopMenu:onCloseWidget()
     if self.theme then self.theme:free() end
-    if self.onCloseMenu then pcall(self.onCloseMenu, self.tab_index) end
+    if self.onCloseMenu then pcall(self.onCloseMenu, self.last_orig_index) end
 end
 
 function PSPReaderTopMenu:makeProxy()
     local menu = self
     return {
         updateItems = function()
-            UIManager:setDirty(menu, "ui")
+            menu:refreshTopMenuRegion(true)
         end,
         closeMenu = function()
             UIManager:close(menu)
         end,
+        onBack = function()
+            if #menu.drill_stack > 0 then
+                table.remove(menu.drill_stack)
+                menu.page_offset = 0
+                menu.focus_idx = 1
+                menu:refreshTopMenuRegion(true)
+            else
+                UIManager:close(menu)
+            end
+        end,
     }
+end
+
+function PSPReaderTopMenu:activateTab(vis_idx)
+    local vt = self.visible_tabs and self.visible_tabs[vis_idx]
+    if not vt then return end
+    local tab = vt.tab
+    if vt.is_action then
+        UIManager:close(self)
+        if type(tab.callback) == "function" then
+            UIManager:nextTick(function()
+                pcall(tab.callback)
+            end)
+        end
+        return
+    end
+    self.tab_index = vis_idx
+    if tab.remember ~= false then
+        self.last_orig_index = vt.orig_idx
+        self[1] = { last_index = self.last_orig_index }
+    end
+    self.drill_stack = {}
+    self.page_offset = 0
+    self.focus_idx = 1
+    if type(tab.callback) == "function" then
+        pcall(tab.callback)
+    end
+    self:refreshTopMenuRegion(true)
 end
 
 function PSPReaderTopMenu:getCurrentEntries()
@@ -478,7 +640,8 @@ function PSPReaderTopMenu:getCurrentEntries()
             if ok and type(res) == "table" then raw = res end
         end
     else
-        raw = self.tab_item_table and self.tab_item_table[self.tab_index]
+        local vt = self.visible_tabs and self.visible_tabs[self.tab_index]
+        raw = vt and vt.tab
     end
 
     local out = {}
@@ -500,8 +663,8 @@ function PSPReaderTopMenu:getCurrentEntries()
             else
                 title = entry.text
             end
-            if title and title ~= "" then
-                local enabled = true
+            if title and title ~= "" and title ~= "KOMenu:separator" then
+                local enabled = (entry.enabled ~= false)
                 if type(entry.enabled_func) == "function" then
                     local ok_e, en = pcall(entry.enabled_func)
                     if ok_e and en == false then enabled = false end
@@ -510,6 +673,8 @@ function PSPReaderTopMenu:getCurrentEntries()
                 if type(entry.checked_func) == "function" then
                     local ok_c, chk = pcall(entry.checked_func)
                     if ok_c then badge = chk and "●" or "○" end
+                elseif entry.checked ~= nil then
+                    badge = entry.checked and "●" or "○"
                 elseif entry.sub_item_table or entry.sub_item_table_func then
                     badge = "›"
                 end
@@ -595,18 +760,19 @@ function PSPReaderTopMenu:paintTo(bb, x, y)
     bb:paintRect(x, self.panel_bottom, w, math.max(2, s(2)), c.line)
 
     -- 3. Fila de pestañas con iconos Studio PNG + halo radial prerenderizado
-    local tabs = self.tab_item_table or {}
+    local tabs = self.visible_tabs or {}
     local ntabs = math.max(1, #tabs)
     local pad_x = s(22)
     local tstep = (w - pad_x * 2) / ntabs
     local icon_y = y + top_h + s(38)
     local active_lbl = ""
 
-    for i = 1, ntabs do
-        local tab = tabs[i]
+    for i = 1, #tabs do
+        local vt = tabs[i]
         local cx = x + pad_x + (i - 0.5) * tstep
         local is_act = (i == self.tab_index)
-        local ic_name, lbl = mapTopTabIcon(tab and tab.icon, i)
+        local ic_name = vt.icon_name or "ic_info"
+        local lbl = vt.label or ""
         if is_act then
             active_lbl = (#self.drill_stack > 0) and (lbl .. " › " .. self.drill_stack[#self.drill_stack].title) or lbl
             self.theme:paintFocusGlow(bb, cx, icon_y, s(62))
@@ -615,11 +781,7 @@ function PSPReaderTopMenu:paintTo(bb, x, y)
         table.insert(self.hits, {
             x1 = cx - tstep / 2, y1 = y + top_h, x2 = cx + tstep / 2, y2 = icon_y + s(30),
             cb = function()
-                self.tab_index = i
-                self.drill_stack = {}
-                self.page_offset = 0
-                self.focus_idx = 1
-                self:refreshTopMenuRegion(true)
+                self:activateTab(i)
             end,
         })
     end
@@ -725,13 +887,12 @@ function PSPReaderTopMenu:onSwipe(arg, ges)
         UIManager:close(self)
         return true
     elseif dir == "west" then
-        local ntabs = self.tab_item_table and #self.tab_item_table or 1
-        if self.tab_index < ntabs then
-            self.tab_index = self.tab_index + 1
-            self.drill_stack = {}
-            self.page_offset = 0
-            self.focus_idx = 1
-            self:refreshTopMenuRegion(true)
+        local tabs = self.visible_tabs or {}
+        for nxt = self.tab_index + 1, #tabs do
+            if not tabs[nxt].is_action then
+                self:activateTab(nxt)
+                break
+            end
         end
         return true
     elseif dir == "east" then
@@ -740,11 +901,14 @@ function PSPReaderTopMenu:onSwipe(arg, ges)
             self.page_offset = 0
             self.focus_idx = 1
             self:refreshTopMenuRegion(true)
-        elseif self.tab_index > 1 then
-            self.tab_index = self.tab_index - 1
-            self.page_offset = 0
-            self.focus_idx = 1
-            self:refreshTopMenuRegion(true)
+        else
+            local tabs = self.visible_tabs or {}
+            for prv = self.tab_index - 1, 1, -1 do
+                if not tabs[prv].is_action then
+                    self:activateTab(prv)
+                    break
+                end
+            end
         end
         return true
     end

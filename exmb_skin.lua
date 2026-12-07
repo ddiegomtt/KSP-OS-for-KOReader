@@ -921,7 +921,7 @@ function EXMBSkin.install(plugin_path)
                     onCloseMenu = function(last_idx)
                         self.last_tab_index = last_idx or self.last_tab_index
                         self.menu_container = nil
-                        if self.onCloseReaderMenu then pcall(self.onCloseReaderMenu, self) end
+                        if self.onSaveSettings then pcall(self.onSaveSettings, self) end
                     end,
                     onOpenNative = function()
                         orig_reader_menu_show(self, tab_index, false)
