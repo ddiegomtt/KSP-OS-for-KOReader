@@ -15,32 +15,91 @@ EXMBTheme.__index = EXMBTheme
 EXMBTheme.THEME_KEY = "exmb_theme"
 EXMBTheme.CUSTOM_BG_KEY = "exmb_custom_wallpaper"
 EXMBTheme.BOOT_STYLE_KEY = "kspos_boot_style"
-EXMBTheme.THEMES = { "classic", "horizon", "silver", "mist", "paper" }
-EXMBTheme.THEME_LABELS = {
-    classic = "PSP Clásico Oscuro",
-    horizon = "PSP Horizonte Oscuro",
-    silver  = "PSP Plata Oficial",
-    mist    = "PSP Niebla Plata",
-    paper   = "Papel E-Ink Claro",
+EXMBTheme.THEMES = {
+    "classic", "silver", "paper",
+    "horizon_dark", "horizon_silver", "horizon_paper",
+    "mist_dark", "mist_silver", "mist_paper",
 }
-EXMBTheme.BOOT_STYLES = { "horizon", "mist", "classic" }
+EXMBTheme.THEME_LABELS = {
+    classic        = "Clásico · Oscuro",
+    silver         = "Clásico · Plata",
+    paper          = "Clásico · Claro",
+    horizon_dark   = "Horizonte · Oscuro",
+    horizon_silver = "Horizonte · Plata",
+    horizon_paper  = "Horizonte · Claro",
+    mist_dark      = "Niebla · Oscuro",
+    mist_silver    = "Niebla · Plata",
+    mist_paper     = "Niebla · Claro",
+}
+EXMBTheme.BOOT_STYLES = {
+    "horizon_dark", "horizon_silver", "horizon_paper",
+    "mist_dark", "mist_silver", "mist_paper",
+    "classic",
+}
 EXMBTheme.BOOT_STYLE_LABELS = {
-    horizon = "PSP Horizonte Oscuro",
-    mist    = "PSP Niebla Plata",
-    classic = "PSP Clásico Oscuro",
+    horizon_dark   = "Horizonte · Oscuro",
+    horizon_silver = "Horizonte · Plata",
+    horizon_paper  = "Horizonte · Claro",
+    mist_dark      = "Niebla · Oscuro",
+    mist_silver    = "Niebla · Plata",
+    mist_paper     = "Niebla · Claro",
+    classic        = "Clásico · Oscuro",
 }
 
 function EXMBTheme.normalizeTheme(t)
-    if t == "silver" or t == "paper" or t == "classic" or t == "horizon" or t == "mist" then
+    if t == "horizon" then return "horizon_dark" end
+    if t == "mist" then return "mist_paper" end
+    if t and EXMBTheme.THEME_LABELS[t] then
         return t
     end
-    -- Compatibilidad con la clave anterior "psp"
     return "classic"
 end
 
+-- Tono visual del tema ("classic" = oscuro, "silver" = plata, "paper" = claro)
+function EXMBTheme.getToneOf(t)
+    local norm = EXMBTheme.normalizeTheme(t)
+    if norm == "paper" or norm == "horizon_paper" or norm == "mist_paper" then
+        return "paper"
+    elseif norm == "silver" or norm == "horizon_silver" or norm == "mist_silver" then
+        return "silver"
+    end
+    return "classic"
+end
+
+-- Familia de ondas del tema ("classic", "horizon", "mist")
+function EXMBTheme.getWaveFamilyOf(t)
+    local norm = EXMBTheme.normalizeTheme(t)
+    if norm:sub(1, 8) == "horizon_" then return "horizon" end
+    if norm:sub(1, 5) == "mist_" then return "mist" end
+    return "classic"
+end
+
+-- Combina una familia de onda con un contraste/tono ("dark", "silver", "paper")
+function EXMBTheme.composeTheme(family, tone)
+    if family == "horizon" or family == "mist" then
+        local suffix = (tone == "paper") and "paper" or ((tone == "silver") and "silver" or "dark")
+        return family .. "_" .. suffix
+    end
+    if tone == "paper" then return "paper" end
+    if tone == "silver" then return "silver" end
+    return "classic"
+end
+
+function EXMBTheme.setThemeContrastTone(tone)
+    local fam = EXMBTheme.getWaveFamilyOf(EXMBTheme.getSavedTheme())
+    local nxt = EXMBTheme.composeTheme(fam, tone)
+    if G_reader_settings then
+        G_reader_settings:saveSetting(EXMBTheme.THEME_KEY, nxt)
+    end
+    EXMBTheme.setCustomWallpaper("")
+    return nxt
+end
+
 function EXMBTheme.getBootStyle()
-    local s = G_reader_settings and G_reader_settings:readSetting(EXMBTheme.BOOT_STYLE_KEY) or "horizon"
-    if not EXMBTheme.BOOT_STYLE_LABELS[s] then s = "horizon" end
+    local s = G_reader_settings and G_reader_settings:readSetting(EXMBTheme.BOOT_STYLE_KEY) or "horizon_dark"
+    if s == "horizon" then s = "horizon_dark" end
+    if s == "mist" then s = "mist_paper" end
+    if not EXMBTheme.BOOT_STYLE_LABELS[s] then s = "horizon_dark" end
     return s
 end
 
@@ -57,7 +116,7 @@ local function copyBinaryFile(src, dst)
 end
 
 function EXMBTheme.applyBootStyle(plugin_path, style_id)
-    if not EXMBTheme.BOOT_STYLE_LABELS[style_id] then style_id = "horizon" end
+    if not EXMBTheme.BOOT_STYLE_LABELS[style_id] then style_id = "horizon_dark" end
     if G_reader_settings then
         G_reader_settings:saveSetting(EXMBTheme.BOOT_STYLE_KEY, style_id)
     end
@@ -84,7 +143,7 @@ function EXMBTheme.cycleBootStyle(plugin_path)
             return EXMBTheme.applyBootStyle(plugin_path, nxt)
         end
     end
-    return EXMBTheme.applyBootStyle(plugin_path, "horizon")
+    return EXMBTheme.applyBootStyle(plugin_path, "horizon_dark")
 end
 
 function EXMBTheme.getSavedTheme()
@@ -144,16 +203,21 @@ function EXMBTheme:setTheme(new_theme)
     end
 end
 
+function EXMBTheme:getTone()
+    return EXMBTheme.getToneOf(self.theme)
+end
+
 function EXMBTheme:isPaper()
-    return self.theme == "paper" or self.theme == "mist"
+    return self:getTone() == "paper"
 end
 
 function EXMBTheme:getLabel()
-    return EXMBTheme.THEME_LABELS[self.theme] or "PSP Clásico Oscuro"
+    return EXMBTheme.THEME_LABELS[self.theme] or "Clásico · Oscuro"
 end
 
 function EXMBTheme:getColors()
-    if self.theme == "paper" or self.theme == "mist" then
+    local tone = self:getTone()
+    if tone == "paper" then
         return {
             bg_fallback = Blitbuffer.COLOR_WHITE,
             fg          = Blitbuffer.COLOR_BLACK,
@@ -166,7 +230,7 @@ function EXMBTheme:getColors()
             shadow      = false,
             shadow_col  = Blitbuffer.COLOR_GRAY_B,
         }
-    elseif self.theme == "silver" then
+    elseif tone == "silver" then
         return {
             bg_fallback = Blitbuffer.COLOR_GRAY_B,
             fg          = Blitbuffer.COLOR_WHITE,
@@ -352,7 +416,7 @@ function EXMBTheme:paintRightPanelBackdrop(bb, panel_x, y, panel_w, h)
     local shadow_ext = math.max(16, math.floor(panel_w * 0.09))
     local total_w = panel_w + shadow_ext
     local slice_h = 32
-    local path = self.assets_dir .. "/ui/panel_right_" .. self.theme .. ".png"
+    local path = self.assets_dir .. "/ui/panel_right_" .. self:getTone() .. ".png"
     local strip = self:_getImage(path, total_w, slice_h, true, true, nil)
     if strip then
         local draw_x = panel_x - shadow_ext
@@ -376,7 +440,7 @@ function EXMBTheme:paintTopStrip(bb, x, y, w, left_title, right_text)
     local s = function(px) return Screen:scaleBySize(px) end
     local bar_h = s(46)
     local total_h = s(56) -- incluye los 10px de sombra suave inferior prerenderizada
-    local path = self.assets_dir .. "/ui/top_strip_" .. self.theme .. ".png"
+    local path = self.assets_dir .. "/ui/top_strip_" .. self:getTone() .. ".png"
     local strip = self:_getImage(path, w, total_h, true, true, nil)
     if strip then
         pcall(strip.paintTo, strip, bb, x, y)
@@ -403,7 +467,7 @@ end
 
 -- Scrim Translúcido Inferior Prerenderizado (Paneles Control Media / Lector)
 function EXMBTheme:paintBottomScrim(bb, x, y, w, h)
-    local path = self.assets_dir .. "/ui/bottom_scrim_" .. self.theme .. ".png"
+    local path = self.assets_dir .. "/ui/bottom_scrim_" .. self:getTone() .. ".png"
     local img = self:_getImage(path, w, h, true, true, nil)
     if img then
         return pcall(img.paintTo, img, bb, x, y)

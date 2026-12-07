@@ -386,14 +386,16 @@ function PSPFrontlightView:paintTo(bb, x, y)
 
     self.hits = {}
     self.theme:paintWave(bb, x, y, w, h)
-    local top_h = self.theme:paintTopStrip(bb, x, y, w, "Luz frontal · Brillo y Calidez", nil)
+    local top_h = self.theme:paintTopStrip(bb, x, y, w, "Brillo, calidez y contraste", nil)
 
+    local is_l = (w > h)
     local pad = s(44)
     local fw = w - pad * 2
-    local cur_y = y + top_h + s(58)
+    local cur_y = y + top_h + s(is_l and 42 or 52)
+    local gap_sec = s(is_l and 54 or 68)
 
-    -- 1. Slider Brillo
-    self.theme:paintText(bb, x + pad, cur_y, f.cat, "Brillo frontal", c.sub, fw, c.shadow)
+    -- 1. BRILLO (Slider + Presets rápidos)
+    self.theme:paintText(bb, x + pad, cur_y, f.cat, "1. Brillo", c.sub, fw, c.shadow)
     local val_str = string.format("◄   %d / %d   ►", fl_int, fl_max)
     local vw = RenderText:sizeUtf8Text(0, fw, f.cat, val_str, true).x
     local vx = x + w - pad - vw
@@ -408,7 +410,7 @@ function PSPFrontlightView:paintTo(bb, x, y)
         cb = function() self:setIntensity(fl_int + 1) end,
     })
 
-    local bar_y = cur_y + s(18)
+    local bar_y = cur_y + s(16)
     local bar_h = math.max(6, s(7))
     self.theme:paintThinProgress(bb, x + pad, bar_y, fw, bar_h, fl_max > 0 and (fl_int / fl_max) or 0)
     table.insert(self.hits, {
@@ -419,11 +421,35 @@ function PSPFrontlightView:paintTo(bb, x, y)
         end,
     })
 
-    cur_y = bar_y + s(78)
+    cur_y = bar_y + s(is_l and 40 or 46)
+    local presets = {
+        { label = "Mín", val = 1 },
+        { label = "25%", val = math.floor(fl_max * 0.25 + 0.5) },
+        { label = "50%", val = math.floor(fl_max * 0.50 + 0.5) },
+        { label = "75%", val = math.floor(fl_max * 0.75 + 0.5) },
+        { label = "Máx", val = fl_max },
+    }
+    local pcol = math.floor(fw / #presets)
+    for i, pr in ipairs(presets) do
+        local bx = x + pad + (i - 1) * pcol
+        local lw = RenderText:sizeUtf8Text(0, pcol, f.sub, pr.label, true).x
+        local lx = bx + math.floor((pcol - lw) / 2)
+        local is_cur = (math.abs(fl_int - pr.val) <= 1) and fl_on
+        self.theme:paintText(bb, lx, cur_y, f.sub, pr.label, is_cur and c.fg or c.dim, pcol, c.shadow)
+        if is_cur then
+            bb:paintRect(lx, cur_y + s(7), lw, math.max(2, s(2)), c.line)
+        end
+        table.insert(self.hits, {
+            x1 = bx, y1 = cur_y - s(24), x2 = bx + pcol, y2 = cur_y + s(20),
+            cb = function() self:setIntensity(pr.val) end,
+        })
+    end
 
-    -- 2. Slider Calidez (si el Kindle soporta Natural Light)
+    cur_y = cur_y + gap_sec
+
+    -- 2. CALIDEZ (Natural Light)
     if has_warm then
-        self.theme:paintText(bb, x + pad, cur_y, f.cat, "Calidez (Natural Light)", c.sub, fw, c.shadow)
+        self.theme:paintText(bb, x + pad, cur_y, f.cat, "2. Calidez", c.sub, fw, c.shadow)
         local w_str = string.format("◄   %d%%   ►", fl_warm)
         local ww = RenderText:sizeUtf8Text(0, fw, f.cat, w_str, true).x
         local wx = x + w - pad - ww
@@ -438,7 +464,7 @@ function PSPFrontlightView:paintTo(bb, x, y)
             cb = function() self:setWarmth(fl_warm + 5) end,
         })
 
-        local wbar_y = cur_y + s(18)
+        local wbar_y = cur_y + s(16)
         self.theme:paintThinProgress(bb, x + pad, wbar_y, fw, bar_h, fl_warm / 100)
         table.insert(self.hits, {
             x1 = x + pad, y1 = wbar_y - s(18), x2 = x + pad + fw, y2 = wbar_y + bar_h + s(18),
@@ -447,41 +473,17 @@ function PSPFrontlightView:paintTo(bb, x, y)
                 self:setWarmth(ratio * 100)
             end,
         })
-        cur_y = wbar_y + s(74)
+        cur_y = wbar_y + gap_sec
     end
 
-    -- 3. Presets rápidos (sin cajas: texto limpio + subrayado blanco PSP!)
-    local presets = {
-        { label = "Mín", val = 1 },
-        { label = "25%", val = math.floor(fl_max * 0.25 + 0.5) },
-        { label = "50%", val = math.floor(fl_max * 0.50 + 0.5) },
-        { label = "75%", val = math.floor(fl_max * 0.75 + 0.5) },
-        { label = "Máx", val = fl_max },
-    }
-    local pcol = math.floor(fw / #presets)
-    for i, pr in ipairs(presets) do
-        local bx = x + pad + (i - 1) * pcol
-        local lw = RenderText:sizeUtf8Text(0, pcol, f.cat, pr.label, true).x
-        local lx = bx + math.floor((pcol - lw) / 2)
-        local is_cur = (math.abs(fl_int - pr.val) <= 1) and fl_on
-        self.theme:paintText(bb, lx, cur_y, f.cat, pr.label, is_cur and c.fg or c.dim, pcol, c.shadow)
-        if is_cur then
-            bb:paintRect(lx, cur_y + s(8), lw, math.max(2, s(2)), c.line)
-        end
-        table.insert(self.hits, {
-            x1 = bx, y1 = cur_y - s(26), x2 = bx + pcol, y2 = cur_y + s(22),
-            cb = function() self:setIntensity(pr.val) end,
-        })
-    end
-
-    cur_y = cur_y + s(74)
-
-    -- 4. Checkbox cuadrado oficial PSP (captura 11!)
+    -- 3. LUZ FRONTAL (Checkbox cuadrado oficial PSP)
     local csz = s(24)
     self.theme:paintCheckbox(bb, x + pad, cur_y - csz + s(4), csz, fl_on)
-    self.theme:paintText(bb, x + pad + csz + s(16), cur_y, f.item, fl_on and "Luz frontal encendida" or "Luz frontal apagada", c.fg, fw - csz, c.shadow)
+    self.theme:paintText(bb, x + pad + csz + s(16), cur_y, f.item,
+        fl_on and "3. Luz frontal: Encendida" or "3. Luz frontal: Apagada",
+        c.fg, fw - csz, c.shadow)
     table.insert(self.hits, {
-        x1 = x + pad, y1 = cur_y - s(30), x2 = x + w - pad, y2 = cur_y + s(20),
+        x1 = x + pad, y1 = cur_y - s(28), x2 = x + w - pad, y2 = cur_y + s(20),
         cb = function()
             if self.powerd and self.powerd.toggleFrontlight then
                 pcall(self.powerd.toggleFrontlight, self.powerd)
@@ -489,6 +491,44 @@ function PSPFrontlightView:paintTo(bb, x, y)
             end
         end,
     })
+
+    cur_y = cur_y + gap_sec
+
+    -- 4. CONTRASTE DEL TEMA (Oscuro · Plata · Claro sobre la onda actual!)
+    local cur_tone = self.theme:getTone()
+    local fam = EXMBTheme.getWaveFamilyOf(self.theme.theme)
+    local fam_lbl = (fam == "horizon") and "Horizonte" or ((fam == "mist") and "Niebla" or "Clásico")
+    self.theme:paintText(bb, x + pad, cur_y, f.cat, "4. Contraste del tema", c.sub, fw, c.shadow)
+    local flbl = "Onda: " .. fam_lbl
+    local flw = RenderText:sizeUtf8Text(0, fw, f.sub, flbl, true).x
+    self.theme:paintText(bb, x + w - pad - flw, cur_y, f.sub, flbl, c.dim, nil, c.shadow)
+
+    cur_y = cur_y + s(is_l and 42 or 48)
+    local tones = {
+        { id = "dark",   tone_key = "classic", label = "Oscuro" },
+        { id = "silver", tone_key = "silver",  label = "Plata" },
+        { id = "paper",  tone_key = "paper",   label = "Claro" },
+    }
+    local tcol = math.floor(fw / #tones)
+    for i, tn in ipairs(tones) do
+        local bx = x + pad + (i - 1) * tcol
+        local lw = RenderText:sizeUtf8Text(0, tcol, f.item, tn.label, true).x
+        local lx = bx + math.floor((tcol - lw) / 2)
+        local is_cur = (cur_tone == tn.tone_key)
+        self.theme:paintText(bb, lx, cur_y, f.item, tn.label, is_cur and c.fg or c.dim, tcol, c.shadow)
+        if is_cur then
+            bb:paintRect(lx, cur_y + s(8), lw, math.max(2, s(2)), c.line)
+        end
+        table.insert(self.hits, {
+            x1 = bx, y1 = cur_y - s(28), x2 = bx + tcol, y2 = cur_y + s(24),
+            cb = function()
+                local new_t = EXMBTheme.setThemeContrastTone(tn.id)
+                self.theme:setTheme(new_t)
+                self.theme:clearCache()
+                UIManager:setDirty(self, "full")
+            end,
+        })
+    end
 
     -- Pie centrado oficial PSP (tocar cierra)
     self.theme:paintBottomLegend(bb, x, y, w, h, "✕ Listo     ○ Volver")
@@ -715,36 +755,64 @@ end
 function PSPWallpaperPickerView:buildEntries()
     local list = {
         {
-            title = "Onda PSP Clásico Oscuro",
-            sub = "Tema oscuro calibrado a 16 grises E-Ink (V + H)",
+            title = "Onda Horizonte · Oscuro",
+            sub = "Onda S cristalina 16 grises E-Ink (V + H)",
+            theme_preset = "horizon_dark",
+            custom_path = "",
+            icon = "cat_manga",
+        },
+        {
+            title = "Onda Horizonte · Plata",
+            sub = "Onda S tono plata PSP 16 grises (V + H)",
+            theme_preset = "horizon_silver",
+            custom_path = "",
+            icon = "cat_manga",
+        },
+        {
+            title = "Onda Horizonte · Claro",
+            sub = "Onda S papel E-Ink claro con iconos oscuros (V + H)",
+            theme_preset = "horizon_paper",
+            custom_path = "",
+            icon = "cat_manga",
+        },
+        {
+            title = "Onda Niebla · Oscuro",
+            sub = "Onda ascendente biselada oscura 16 grises (V + H)",
+            theme_preset = "mist_dark",
+            custom_path = "",
+            icon = "cat_manga",
+        },
+        {
+            title = "Onda Niebla · Plata",
+            sub = "Onda ascendente tono plata PSP 16 grises (V + H)",
+            theme_preset = "mist_silver",
+            custom_path = "",
+            icon = "cat_manga",
+        },
+        {
+            title = "Onda Niebla · Claro",
+            sub = "Onda ascendente papel claro con iconos oscuros (V + H)",
+            theme_preset = "mist_paper",
+            custom_path = "",
+            icon = "cat_manga",
+        },
+        {
+            title = "Onda Clásico · Oscuro",
+            sub = "3 cintas PSP clásicas oscuras 16 grises (V + H)",
             theme_preset = "classic",
             custom_path = "",
             icon = "cat_manga",
         },
         {
-            title = "Onda PSP Horizonte Oscuro",
-            sub = "Onda horizonte pizarra con brillo cristalino (V + H)",
-            theme_preset = "horizon",
-            custom_path = "",
-            icon = "cat_manga",
-        },
-        {
-            title = "Onda PSP Plata Oficial",
-            sub = "Tema plata estilo PSP oficial (V + H)",
+            title = "Onda Clásico · Plata",
+            sub = "3 cintas PSP clásicas plata 16 grises (V + H)",
             theme_preset = "silver",
             custom_path = "",
             icon = "cat_manga",
         },
         {
-            title = "Onda PSP Niebla Plata",
-            sub = "Onda clara perla-plata con iconos oscuros (V + H)",
-            theme_preset = "mist",
-            custom_path = "",
-            icon = "cat_manga",
-        },
-        {
-            title = "Onda Papel E-Ink Claro",
-            sub = "Fondo claro minimalista con iconos oscuros (V + H)",
+            title = "Onda Clásico · Claro",
+            sub = "3 cintas PSP papel claro con iconos oscuros (V + H)",
             theme_preset = "paper",
             custom_path = "",
             icon = "cat_manga",

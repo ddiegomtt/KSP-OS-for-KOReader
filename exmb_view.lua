@@ -495,7 +495,7 @@ function XMBView:buildKSPSettingsItems()
         },
         {
             title = "Cambiar tema rápido",
-            sub = self.theme:getLabel() .. " (Clásico · Horizonte · Plata · Niebla · Papel)",
+            sub = self.theme:getLabel() .. " (Horizonte · Niebla · Clásico)",
             icon = "ic_tone",
             action = function()
                 EXMBTheme.setCustomWallpaper("")
@@ -1093,14 +1093,20 @@ function XMBView:buildQuickItems()
             and (Device:hasNaturalLight() and string.format("Brillo %d · Calidez %d%%", fl_int, fl_warm) or string.format("Brillo %d", fl_int))
             or "Luz apagada"
         table.insert(q, {
-            title = "Brillo y calidez",
-            sub = fl_sub,
+            title = "Brillo, calidez y contraste",
+            sub = fl_sub .. " · " .. self.theme:getLabel(),
             action = function()
                 self.quick_open = false
                 UIManager:show(Dialogs.PSPFrontlightView:new{
                     plugin_path = self.plugin_path,
                     theme_id = self.theme.theme,
-                    onDone = function() UIManager:setDirty(self, "ui") end,
+                    onDone = function()
+                        self.theme:setTheme(EXMBTheme.getSavedTheme())
+                        self.theme:clearCache()
+                        self.categories[1].items = self:buildSettingsItems()
+                        self:refreshCurrentDrill()
+                        UIManager:setDirty(self, "full")
+                    end,
                 })
             end,
         })

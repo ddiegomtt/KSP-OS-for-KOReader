@@ -396,8 +396,8 @@ function EXMBSkin.install(plugin_path)
                     self.image_file = img
                     self.image = nil
                     self.show_message = false
-                    local th = EXMBTheme.getSavedTheme()
-                    self.screensaver_background = (th == "paper" or th == "mist") and "white" or "black"
+                    local tone = EXMBTheme.getToneOf(EXMBTheme.getSavedTheme())
+                    self.screensaver_background = (tone == "paper") and "white" or "black"
                 end
             end
         end
