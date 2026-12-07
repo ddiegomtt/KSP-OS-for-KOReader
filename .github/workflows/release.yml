@@ -1,0 +1,30 @@
+name: Build and Publish KSP OS Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Package exmb.koplugin zip
+        run: |
+          mkdir -p dist/exmb.koplugin
+          cp _meta.lua main.lua exmb_*.lua README.md dist/exmb.koplugin/
+          cp -r assets dist/exmb.koplugin/
+          cd dist
+          zip -r "../KSP-OS-exmb.koplugin-${GITHUB_REF_NAME}.zip" exmb.koplugin
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: KSP-OS-exmb.koplugin-${{ github.ref_name }}.zip
+          generate_release_notes: true

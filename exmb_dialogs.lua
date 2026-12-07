@@ -1,0 +1,661 @@
+local Blitbuffer = require("ffi/blitbuffer")
+local Device = require("device")
+local DocSettings = require("docsettings")
+local DocumentRegistry = require("document/documentregistry")
+local Geom = require("ui/geometry")
+local GestureRange = require("ui/gesturerange")
+local ImageWidget = require("ui/widget/imagewidget")
+local InputContainer = require("ui/widget/container/inputcontainer")
+local RenderText = require("ui/rendertext")
+local Screen = Device.screen
+local UIManager = require("ui/uimanager")
+local lfs = require("libs/libkoreader-lfs")
+local util = require("util")
+
+local EXMBTheme = require("exmb_theme")
+
+local Dialogs = {}
+
+------------------------------------------------------------------------
+-- Helper: ajuste de líneas simple para sinopsis / mensajes largos
+------------------------------------------------------------------------
+local function wrapLines(text, face, max_w, max_lines)
+    if not text or text == "" then return {} end
+    local clean = text:gsub("<[^>]+>", " "):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    if clean == "" then return {} end
+
+    local lines = {}
+    local cur = ""
+    for word in clean:gmatch("%S+") do
+        local cand = (cur == "") and word or (cur .. " " .. word)
+        local w = RenderText:sizeUtf8Text(0, max_w * 2, face, cand, true).x
+        if w <= max_w or cur == "" then
+            cur = cand
+        else
+            table.insert(lines, cur)
+            cur = word
+            if max_lines and #lines >= max_lines then
+                lines[#lines] = lines[#lines] .. "…"
+                return lines
+            end
+        end
+    end
+    if cur ~= "" and (not max_lines or #lines < max_lines) then
+        table.insert(lines, cur)
+    end
+    return lines
+end
+
+local function formatBytes(sz)
+    if not sz or sz <= 0 then return "" end
+    if sz >= 1024 * 1024 then
+        return string.format("%.1f MB", sz / (1024 * 1024))
+    elseif sz >= 1024 then
+        return string.format("%d KB", math.floor(sz / 1024))
+    end
+    return tostring(sz) .. " B"
+end
+
+------------------------------------------------------------------------
+-- 1. PSPBookInfoView (Ref Sony 04 Saved Data + 12 · Pantallas #03 / #25)
+------------------------------------------------------------------------
+local PSPBookInfoView = InputContainer:extend{
+    plugin_path = nil,
+    filepath = nil,
+    title = nil,
+    theme_id = nil,
+    onRead = nil,
+    onOptions = nil,
+    covers_fullscreen = true,
+}
+
+function PSPBookInfoView:init()
+    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
+    self.theme = EXMBTheme:new(self.plugin_path, self.theme_id)
+    self.cover_widget = nil
+    self.hit_btns = {}
+
+    self:loadMetadataAndCover()
+    self.ges_events = {
+        Tap   = { GestureRange:new{ ges = "tap",   range = self.dimen } },
+        Swipe = { GestureRange:new{ ges = "swipe", range = self.dimen } },
+    }
+end
+
+function PSPBookInfoView:loadMetadataAndCover()
+    local fp = self.filepath
+    local _, fname = util.splitFilePathName(fp or "")
+    local ext = fp and fp:match("%.([^%.]+)$") or ""
+    self.meta = {
+        title = self.title or (fname and fname:gsub("%.[^%.]+$", "")) or "Documento",
+        authors = "",
+        description = "",
+        ext = ext:upper(),
+        size_str = "",
+        pct = 0,
+        status = "Sin empezar",
+    }
+
+    if fp and util.fileExists(fp) then
+        local sz = lfs.attributes(fp, "size")
+        self.meta.size_str = formatBytes(sz)
+
+        if DocSettings:hasSidecarFile(fp) then
+            local ok_ds, ds = pcall(DocSettings.open, DocSettings, fp)
+            if ok_ds and ds then
+                local props = ds:readSetting("doc_props")
+                if type(props) == "table" then
+                    if props.title and props.title ~= "" then self.meta.title = props.title end
+                    if props.authors and props.authors ~= "" then self.meta.authors = props.authors end
+                    if props.description and props.description ~= "" then self.meta.description = props.description end
+                end
+                local pct = ds:readSetting("percent_finished")
+                if type(pct) == "number" then
+                    self.meta.pct = math.max(0, math.min(1, pct))
+                end
+                local summary = ds:readSetting("summary")
+                if type(summary) == "table" and summary.status then
+                    local map = { reading = "Leyendo", complete = "Completado", abandoned = "En pausa" }
+                    self.meta.status = map[summary.status] or summary.status
+                elseif self.meta.pct > 0 then
+                    self.meta.status = "Leyendo"
+                end
+            end
+        end
+
+        -- Extraer portada real del documento de forma segura (sin caché LRU)
+        local ok_open, doc = pcall(DocumentRegistry.openDocument, DocumentRegistry, fp)
+        if ok_open and doc then
+            if self.meta.authors == "" or self.meta.description == "" then
+                local ok_p, props = pcall(doc.getProps, doc)
+                if ok_p and type(props) == "table" then
+                    if props.title and props.title ~= "" and not self.title then self.meta.title = props.title end
+                    if self.meta.authors == "" and props.authors then self.meta.authors = props.authors end
+                    if self.meta.description == "" and props.description then self.meta.description = props.description end
+                end
+            end
+            if doc.getCoverPageImage then
+                local ok_c, cover_bb = pcall(doc.getCoverPageImage, doc)
+                if ok_c and cover_bb then
+                    local s = function(px) return Screen:scaleBySize(px) end
+                    local cw = s(176)
+                    local ch = math.floor(cw * 1.44)
+                    self.cover_widget = ImageWidget:new{
+                        image = cover_bb,
+                        image_disposable = true,
+                        file_do_cache = false,
+                        width = cw,
+                        height = ch,
+                        scale_factor = 0,
+                    }
+                end
+            end
+            pcall(doc.close, doc)
+        end
+    end
+end
+
+function PSPBookInfoView:onCloseWidget()
+    if self.cover_widget then
+        pcall(self.cover_widget.free, self.cover_widget)
+        self.cover_widget = nil
+    end
+    if self.theme then
+        self.theme:free()
+    end
+end
+
+function PSPBookInfoView:onScreenResize()
+    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
+    self.ges_events.Tap[1].range = self.dimen
+    self.ges_events.Swipe[1].range = self.dimen
+    UIManager:setDirty(self, "full")
+    return true
+end
+
+function PSPBookInfoView:paintTo(bb, x, y)
+    local w, h = self.dimen.w, self.dimen.h
+    local s = function(px) return Screen:scaleBySize(px) end
+    local c = self.theme:getColors()
+    local f = self.theme:getFonts(w, h)
+    local is_l = w > h
+
+    self.theme:paintWave(bb, x, y, w, h)
+    local top_h = self.theme:paintTopStrip(bb, x, y, w, "Información del libro", nil)
+
+    local pad = s(26)
+    local cw = s(is_l and 154 or 172)
+    local ch = math.floor(cw * 1.44)
+    local cx = x + pad
+    local cy = y + top_h + s(28)
+
+    -- Sombra Gaussiana prerenderizada detrás de la portada
+    self.theme:paintCoverShadow(bb, cx, cy, cw, ch)
+    if self.cover_widget then
+        pcall(self.cover_widget.paintTo, self.cover_widget, bb, cx, cy)
+        bb:paintBorder(cx, cy, cw, ch, math.max(2, s(1.5)), c.fg, 0)
+    else
+        bb:paintRect(cx, cy, cw, ch, self.theme:isPaper() and Blitbuffer.COLOR_GRAY_D or Blitbuffer.COLOR_GRAY_3)
+        bb:paintBorder(cx, cy, cw, ch, math.max(2, s(1.5)), c.fg, 0)
+        self.theme:paintIcon(bb, cx + math.floor(cw / 2), cy + math.floor(ch / 2), s(64), "sub_book", true)
+    end
+
+    -- Metadatos a la derecha sobre la onda (sin cajas pesadas!)
+    local rx = cx + cw + s(24)
+    local rw = x + w - rx - pad
+    local ty = cy + s(28)
+
+    self.theme:paintText(bb, rx, ty, f.title, self.meta.title, c.fg, rw, c.shadow)
+    local line_y = ty + s(12)
+    bb:paintRect(rx, line_y, rw, math.max(2, s(2)), c.line)
+
+    local sub_parts = {}
+    if self.meta.authors ~= "" then table.insert(sub_parts, self.meta.authors) end
+    if self.meta.ext ~= "" then table.insert(sub_parts, self.meta.ext) end
+    if self.meta.size_str ~= "" then table.insert(sub_parts, self.meta.size_str) end
+    self.theme:paintText(bb, rx, line_y + s(28), f.sub, table.concat(sub_parts, "  ·  "), c.sub, rw, c.shadow)
+
+    local pct_int = math.floor(self.meta.pct * 100 + 0.5)
+    local prog_str = string.format("Progreso: %d%%  ·  Estado: %s", pct_int, self.meta.status)
+    self.theme:paintText(bb, rx, line_y + s(62), f.cat, prog_str, c.fg, rw, c.shadow)
+    self.theme:paintThinProgress(bb, rx, line_y + s(76), rw, math.max(4, s(5)), self.meta.pct)
+
+    -- Sinopsis limpia flotando sobre la onda
+    local desc_y = math.max(cy + ch + s(34), line_y + s(124))
+    local desc_text = (self.meta.description ~= "")
+        and self.meta.description
+        or ("Archivo: " .. (self.filepath or ""))
+    local lines = wrapLines(desc_text, f.sub, w - pad * 2, is_l and 4 or 8)
+    for idx, ln in ipairs(lines) do
+        local ly = desc_y + (idx - 1) * s(26)
+        if ly < y + h - s(72) then
+            self.theme:paintText(bb, x + pad, ly, f.sub, ln, c.fg, w - pad * 2, c.shadow)
+        end
+    end
+
+    -- Botonera inferior oficial PSP (táctil!)
+    local legend_y = y + h - s(56)
+    local btn_h = s(48)
+    self.hit_btns = {}
+    local actions = {
+        { label = "✕ Leer ahora", cb = function()
+            UIManager:close(self)
+            if self.onRead then self.onRead(self.filepath) end
+        end },
+        { label = "○ Volver", cb = function()
+            UIManager:close(self)
+        end },
+    }
+    if self.onOptions then
+        table.insert(actions, 2, {
+            label = "△ Opciones",
+            cb = function()
+                UIManager:close(self)
+                self.onOptions(self.filepath)
+            end,
+        })
+    end
+
+    local col_w = math.floor((w - pad * 2) / #actions)
+    for i, act in ipairs(actions) do
+        local bx = x + pad + (i - 1) * col_w
+        local lw = RenderText:sizeUtf8Text(0, col_w, f.cat, act.label, true).x
+        local lx = bx + math.floor((col_w - lw) / 2)
+        self.theme:paintText(bb, lx, legend_y + s(28), f.cat, act.label, c.fg, col_w, c.shadow)
+        if i == 1 then
+            bb:paintRect(lx, legend_y + s(35), lw, math.max(2, s(2)), c.line)
+        end
+        table.insert(self.hit_btns, { x1 = bx, y1 = legend_y - s(10), x2 = bx + col_w, y2 = y + h, cb = act.cb })
+    end
+end
+
+function PSPBookInfoView:onTap(arg, ges)
+    local tx, ty = ges.pos.x, ges.pos.y
+    for _, b in ipairs(self.hit_btns) do
+        if tx >= b.x1 and tx <= b.x2 and ty >= b.y1 and ty <= b.y2 then
+            if b.cb then b.cb() end
+            return true
+        end
+    end
+    return true
+end
+
+function PSPBookInfoView:onSwipe(arg, ges)
+    if ges.direction == "east" then
+        UIManager:close(self)
+        return true
+    end
+    return false
+end
+
+Dialogs.PSPBookInfoView = PSPBookInfoView
+
+------------------------------------------------------------------------
+-- 2. PSPFrontlightView (Ref Sony 11 & 13 · Pantalla #20 Brillo y Calidez)
+------------------------------------------------------------------------
+local PSPFrontlightView = InputContainer:extend{
+    plugin_path = nil,
+    theme_id = nil,
+    onDone = nil,
+    covers_fullscreen = true,
+}
+
+function PSPFrontlightView:init()
+    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
+    self.theme = EXMBTheme:new(self.plugin_path, self.theme_id)
+    self.powerd = Device:hasFrontlight() and Device:getPowerDevice() or nil
+    self.hits = {}
+
+    self.ges_events = {
+        Tap   = { GestureRange:new{ ges = "tap",   range = self.dimen } },
+        Swipe = { GestureRange:new{ ges = "swipe", range = self.dimen } },
+    }
+end
+
+function PSPFrontlightView:readState()
+    local fl_on, fl_int, fl_max = false, 0, 24
+    local has_warm = Device:hasNaturalLight()
+    local fl_warm = 0
+    if self.powerd then
+        local ok_on, v_on = pcall(self.powerd.isFrontlightOn, self.powerd)
+        if ok_on then fl_on = v_on end
+        local ok_i, v_i = pcall(self.powerd.frontlightIntensity, self.powerd)
+        if ok_i and v_i then fl_int = v_i end
+        if self.powerd.fl_max then fl_max = self.powerd.fl_max end
+        if has_warm and self.powerd.frontlightWarmth then
+            local ok_w, v_w = pcall(self.powerd.frontlightWarmth, self.powerd)
+            if ok_w and v_w then fl_warm = v_w end
+        end
+    end
+    return fl_on, fl_int, fl_max, has_warm, fl_warm
+end
+
+function PSPFrontlightView:setIntensity(val)
+    if not self.powerd then return end
+    local _, _, fl_max = self:readState()
+    local clamped = math.max(0, math.min(fl_max, math.floor(val + 0.5)))
+    pcall(self.powerd.setIntensity, self.powerd, clamped)
+    UIManager:setDirty(self, "ui")
+end
+
+function PSPFrontlightView:setWarmth(val)
+    if not self.powerd or not Device:hasNaturalLight() or not self.powerd.setWarmth then return end
+    local clamped = math.max(0, math.min(100, math.floor(val + 0.5)))
+    pcall(self.powerd.setWarmth, self.powerd, clamped)
+    UIManager:setDirty(self, "ui")
+end
+
+function PSPFrontlightView:onCloseWidget()
+    if self.theme then self.theme:free() end
+    if self.onDone then self.onDone() end
+end
+
+function PSPFrontlightView:onScreenResize()
+    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
+    self.ges_events.Tap[1].range = self.dimen
+    self.ges_events.Swipe[1].range = self.dimen
+    UIManager:setDirty(self, "full")
+    return true
+end
+
+function PSPFrontlightView:paintTo(bb, x, y)
+    local w, h = self.dimen.w, self.dimen.h
+    local s = function(px) return Screen:scaleBySize(px) end
+    local c = self.theme:getColors()
+    local f = self.theme:getFonts(w, h)
+    local fl_on, fl_int, fl_max, has_warm, fl_warm = self:readState()
+
+    self.hits = {}
+    self.theme:paintWave(bb, x, y, w, h)
+    local top_h = self.theme:paintTopStrip(bb, x, y, w, "Luz frontal · Brillo y Calidez", nil)
+
+    local pad = s(44)
+    local fw = w - pad * 2
+    local cur_y = y + top_h + s(58)
+
+    -- 1. Slider Brillo
+    self.theme:paintText(bb, x + pad, cur_y, f.cat, "Brillo frontal", c.sub, fw, c.shadow)
+    local val_str = string.format("◄   %d / %d   ►", fl_int, fl_max)
+    local vw = RenderText:sizeUtf8Text(0, fw, f.cat, val_str, true).x
+    local vx = x + w - pad - vw
+    self.theme:paintText(bb, vx, cur_y, f.cat, val_str, c.fg, nil, c.shadow)
+
+    table.insert(self.hits, {
+        x1 = vx - s(16), y1 = cur_y - s(28), x2 = vx + math.floor(vw / 2), y2 = cur_y + s(12),
+        cb = function() self:setIntensity(fl_int - 1) end,
+    })
+    table.insert(self.hits, {
+        x1 = vx + math.floor(vw / 2), y1 = cur_y - s(28), x2 = x + w - pad + s(16), y2 = cur_y + s(12),
+        cb = function() self:setIntensity(fl_int + 1) end,
+    })
+
+    local bar_y = cur_y + s(18)
+    local bar_h = math.max(6, s(7))
+    self.theme:paintThinProgress(bb, x + pad, bar_y, fw, bar_h, fl_max > 0 and (fl_int / fl_max) or 0)
+    table.insert(self.hits, {
+        x1 = x + pad, y1 = bar_y - s(18), x2 = x + pad + fw, y2 = bar_y + bar_h + s(18),
+        cb = function(tx)
+            local ratio = (tx - (x + pad)) / math.max(1, fw)
+            self:setIntensity(ratio * fl_max)
+        end,
+    })
+
+    cur_y = bar_y + s(78)
+
+    -- 2. Slider Calidez (si el Kindle soporta Natural Light)
+    if has_warm then
+        self.theme:paintText(bb, x + pad, cur_y, f.cat, "Calidez (Natural Light)", c.sub, fw, c.shadow)
+        local w_str = string.format("◄   %d%%   ►", fl_warm)
+        local ww = RenderText:sizeUtf8Text(0, fw, f.cat, w_str, true).x
+        local wx = x + w - pad - ww
+        self.theme:paintText(bb, wx, cur_y, f.cat, w_str, c.fg, nil, c.shadow)
+
+        table.insert(self.hits, {
+            x1 = wx - s(16), y1 = cur_y - s(28), x2 = wx + math.floor(ww / 2), y2 = cur_y + s(12),
+            cb = function() self:setWarmth(fl_warm - 5) end,
+        })
+        table.insert(self.hits, {
+            x1 = wx + math.floor(ww / 2), y1 = cur_y - s(28), x2 = x + w - pad + s(16), y2 = cur_y + s(12),
+            cb = function() self:setWarmth(fl_warm + 5) end,
+        })
+
+        local wbar_y = cur_y + s(18)
+        self.theme:paintThinProgress(bb, x + pad, wbar_y, fw, bar_h, fl_warm / 100)
+        table.insert(self.hits, {
+            x1 = x + pad, y1 = wbar_y - s(18), x2 = x + pad + fw, y2 = wbar_y + bar_h + s(18),
+            cb = function(tx)
+                local ratio = (tx - (x + pad)) / math.max(1, fw)
+                self:setWarmth(ratio * 100)
+            end,
+        })
+        cur_y = wbar_y + s(74)
+    end
+
+    -- 3. Presets rápidos (sin cajas: texto limpio + subrayado blanco PSP!)
+    local presets = {
+        { label = "Mín", val = 1 },
+        { label = "25%", val = math.floor(fl_max * 0.25 + 0.5) },
+        { label = "50%", val = math.floor(fl_max * 0.50 + 0.5) },
+        { label = "75%", val = math.floor(fl_max * 0.75 + 0.5) },
+        { label = "Máx", val = fl_max },
+    }
+    local pcol = math.floor(fw / #presets)
+    for i, pr in ipairs(presets) do
+        local bx = x + pad + (i - 1) * pcol
+        local lw = RenderText:sizeUtf8Text(0, pcol, f.cat, pr.label, true).x
+        local lx = bx + math.floor((pcol - lw) / 2)
+        local is_cur = (math.abs(fl_int - pr.val) <= 1) and fl_on
+        self.theme:paintText(bb, lx, cur_y, f.cat, pr.label, is_cur and c.fg or c.dim, pcol, c.shadow)
+        if is_cur then
+            bb:paintRect(lx, cur_y + s(8), lw, math.max(2, s(2)), c.line)
+        end
+        table.insert(self.hits, {
+            x1 = bx, y1 = cur_y - s(26), x2 = bx + pcol, y2 = cur_y + s(22),
+            cb = function() self:setIntensity(pr.val) end,
+        })
+    end
+
+    cur_y = cur_y + s(74)
+
+    -- 4. Checkbox cuadrado oficial PSP (captura 11!)
+    local csz = s(24)
+    self.theme:paintCheckbox(bb, x + pad, cur_y - csz + s(4), csz, fl_on)
+    self.theme:paintText(bb, x + pad + csz + s(16), cur_y, f.item, fl_on and "Luz frontal encendida" or "Luz frontal apagada", c.fg, fw - csz, c.shadow)
+    table.insert(self.hits, {
+        x1 = x + pad, y1 = cur_y - s(30), x2 = x + w - pad, y2 = cur_y + s(20),
+        cb = function()
+            if self.powerd and self.powerd.toggleFrontlight then
+                pcall(self.powerd.toggleFrontlight, self.powerd)
+                UIManager:setDirty(self, "ui")
+            end
+        end,
+    })
+
+    -- Pie centrado oficial PSP (tocar cierra)
+    self.theme:paintBottomLegend(bb, x, y, w, h, "✕ Listo     ○ Volver")
+    table.insert(self.hits, {
+        x1 = x, y1 = y + h - s(64), x2 = x + w, y2 = y + h,
+        cb = function() UIManager:close(self) end,
+    })
+end
+
+function PSPFrontlightView:onTap(arg, ges)
+    local tx, ty = ges.pos.x, ges.pos.y
+    for _, h in ipairs(self.hits) do
+        if tx >= h.x1 and tx <= h.x2 and ty >= h.y1 and ty <= h.y2 then
+            if h.cb then h.cb(tx, ty) end
+            return true
+        end
+    end
+    return true
+end
+
+function PSPFrontlightView:onSwipe(arg, ges)
+    if ges.direction == "east" then
+        UIManager:close(self)
+        return true
+    end
+    return false
+end
+
+Dialogs.PSPFrontlightView = PSPFrontlightView
+
+------------------------------------------------------------------------
+-- 3. PSPConfirmDialog (Ref Sony 12 System Update · Pantalla #16)
+------------------------------------------------------------------------
+local PSPConfirmDialog = InputContainer:extend{
+    plugin_path = nil,
+    theme_id = nil,
+    header = "Confirmación",
+    message = "¿Deseas continuar?",
+    ok_text = "Sí",
+    cancel_text = "No, cancelar",
+    onConfirm = nil,
+    onCancel = nil,
+    covers_fullscreen = true,
+}
+
+function PSPConfirmDialog:init()
+    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
+    self.theme = EXMBTheme:new(self.plugin_path, self.theme_id)
+    self.hits = {}
+    self.ges_events = {
+        Tap   = { GestureRange:new{ ges = "tap",   range = self.dimen } },
+        Swipe = { GestureRange:new{ ges = "swipe", range = self.dimen } },
+    }
+end
+
+function PSPConfirmDialog:onCloseWidget()
+    if self.theme then self.theme:free() end
+end
+
+function PSPConfirmDialog:paintTo(bb, x, y)
+    local w, h = self.dimen.w, self.dimen.h
+    local s = function(px) return Screen:scaleBySize(px) end
+    local c = self.theme:getColors()
+    local f = self.theme:getFonts(w, h)
+    self.hits = {}
+
+    self.theme:paintWave(bb, x, y, w, h)
+    self.theme:paintTopStrip(bb, x, y, w, self.header, nil)
+
+    local lines = wrapLines(self.message, f.title, w - s(80), 4)
+    local qy = y + math.floor(h * 0.34)
+    for i, ln in ipairs(lines) do
+        local lw = RenderText:sizeUtf8Text(0, w, f.title, ln, true).x
+        self.theme:paintText(bb, x + math.floor((w - lw) / 2), qy + (i - 1) * s(34), f.title, ln, c.fg, w - s(64), c.shadow)
+    end
+
+    local o1y = y + math.floor(h * 0.50)
+    local w1 = RenderText:sizeUtf8Text(0, w, f.item, self.ok_text, true).x
+    local x1 = x + math.floor((w - w1) / 2)
+    self.theme:paintText(bb, x1, o1y, f.item, self.ok_text, c.fg, w - s(64), c.shadow)
+    bb:paintRect(x1, o1y + s(9), w1, math.max(2, s(2)), c.line)
+    table.insert(self.hits, {
+        x1 = x + s(40), y1 = o1y - s(28), x2 = x + w - s(40), y2 = o1y + s(24),
+        cb = function()
+            UIManager:close(self)
+            if self.onConfirm then self.onConfirm() end
+        end,
+    })
+
+    local o2y = o1y + s(62)
+    local w2 = RenderText:sizeUtf8Text(0, w, f.item, self.cancel_text, true).x
+    local x2 = x + math.floor((w - w2) / 2)
+    self.theme:paintText(bb, x2, o2y, f.item, self.cancel_text, c.dim, w - s(64), c.shadow)
+    table.insert(self.hits, {
+        x1 = x + s(40), y1 = o2y - s(28), x2 = x + w - s(40), y2 = o2y + s(24),
+        cb = function()
+            UIManager:close(self)
+            if self.onCancel then self.onCancel() end
+        end,
+    })
+
+    self.theme:paintBottomLegend(bb, x, y, w, h, "✕ Aceptar     ○ Cancelar")
+end
+
+function PSPConfirmDialog:onTap(arg, ges)
+    local tx, ty = ges.pos.x, ges.pos.y
+    for _, h in ipairs(self.hits) do
+        if tx >= h.x1 and tx <= h.x2 and ty >= h.y1 and ty <= h.y2 then
+            h.cb()
+            return true
+        end
+    end
+    return true
+end
+
+function PSPConfirmDialog:onSwipe(arg, ges)
+    if ges.direction == "east" then
+        UIManager:close(self)
+        if self.onCancel then self.onCancel() end
+        return true
+    end
+    return false
+end
+
+Dialogs.PSPConfirmDialog = PSPConfirmDialog
+
+------------------------------------------------------------------------
+-- 4. PSPUSBView (Ref Sony 12 · Pantalla #32 KindleMTP con icono Bézier USB)
+------------------------------------------------------------------------
+local PSPUSBView = InputContainer:extend{
+    plugin_path = nil,
+    theme_id = nil,
+    status_text = "Modo USB conectado",
+    sub_text = "Copia libros o mangas desde tu ordenador y pulsa abajo al terminar.",
+    onStop = nil,
+    covers_fullscreen = true,
+}
+
+function PSPUSBView:init()
+    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
+    self.theme = EXMBTheme:new(self.plugin_path, self.theme_id)
+    self.ges_events = {
+        Tap = { GestureRange:new{ ges = "tap", range = self.dimen } },
+    }
+end
+
+function PSPUSBView:onCloseWidget()
+    if self.theme then self.theme:free() end
+end
+
+function PSPUSBView:paintTo(bb, x, y)
+    local w, h = self.dimen.w, self.dimen.h
+    local s = function(px) return Screen:scaleBySize(px) end
+    local c = self.theme:getColors()
+    local f = self.theme:getFonts(w, h)
+
+    self.theme:paintWave(bb, x, y, w, h)
+    self.theme:paintTopStrip(bb, x, y, w, "Conexión USB (MTP)", nil)
+
+    local cx = x + math.floor(w / 2)
+    local cy = y + math.floor(h * 0.34)
+    local ic_sz = s(136)
+    self.theme:paintIcon(bb, cx, cy, ic_sz, "cat_usb", true)
+
+    local tw = RenderText:sizeUtf8Text(0, w, f.hero, self.status_text, true).x
+    local ty = y + math.floor(h * 0.54)
+    self.theme:paintText(bb, x + math.floor((w - tw) / 2), ty, f.hero, self.status_text, c.fg, w - s(64), c.shadow)
+    bb:paintRect(x + s(72), ty + s(14), w - s(144), math.max(2, s(2)), c.line)
+
+    local lines = wrapLines(self.sub_text, f.sub, w - s(96), 3)
+    for i, ln in ipairs(lines) do
+        local lw = RenderText:sizeUtf8Text(0, w, f.sub, ln, true).x
+        self.theme:paintText(bb, x + math.floor((w - lw) / 2), ty + s(46) + (i - 1) * s(24), f.sub, ln, c.sub, w - s(64), c.shadow)
+    end
+
+    self.theme:paintBottomLegend(bb, x, y, w, h, "○ Detener / Volver")
+end
+
+function PSPUSBView:onTap(arg, ges)
+    if ges.pos.y >= self.dimen.h - Screen:scaleBySize(96) then
+        UIManager:close(self)
+        if self.onStop then self.onStop() end
+    end
+    return true
+end
+
+Dialogs.PSPUSBView = PSPUSBView
+
+return Dialogs

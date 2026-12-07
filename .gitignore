@@ -1,0 +1,15 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+
+# Build / Release artifacts
+*.zip
+dist/
+
+# KOReader local state
+*.sdr/
+*.old

@@ -1,0 +1,1209 @@
+local Blitbuffer = require("ffi/blitbuffer")
+local Device = require("device")
+local DocSettings = require("docsettings")
+local Event = require("ui/event")
+local Geom = require("ui/geometry")
+local GestureRange = require("ui/gesturerange")
+local InputContainer = require("ui/widget/container/inputcontainer")
+local ReadHistory = require("readhistory")
+local RenderText = require("ui/rendertext")
+local Screen = Device.screen
+local UIManager = require("ui/uimanager")
+local lfs = require("libs/libkoreader-lfs")
+local util = require("util")
+
+local ok_rc, ReadCollection = pcall(require, "readcollection")
+if not ok_rc then ReadCollection = nil end
+
+local ok_nm, NetworkMgr = pcall(require, "ui/network/manager")
+if not ok_nm then NetworkMgr = nil end
+
+local EXMBTheme = require("exmb_theme")
+local Dialogs = require("exmb_dialogs")
+local EXMBSkin = require("exmb_skin")
+local EXMBUpdater = require("exmb_updater")
+
+local EXMB_AUTOSTART_KEY = "exmb_autostart"
+
+local BOOK_EXTS = {
+    epub = true, pdf = true, mobi = true, azw3 = true,
+    fb2 = true, djvu = true, txt = true, rtf = true, html = true,
+}
+
+local MANGA_EXTS = {
+    cbz = true, cbr = true, cb7 = true, cbt = true, pdf = true, meguru = true,
+}
+
+local function firstExistingDir(candidates)
+    for _, dir in ipairs(candidates) do
+        if dir and lfs.attributes(dir, "mode") == "directory" then
+            return dir
+        end
+    end
+    return candidates[#candidates]
+end
+
+------------------------------------------------------------------------
+-- XMBView: Interfaz principal Sony PSP XMB con assets 100% prerenderizados
+------------------------------------------------------------------------
+local XMBView = InputContainer:extend{
+    plugin_path = nil,
+    ui = nil,
+    onOpenBook = nil,
+    onCloseXMB = nil,
+    onClosed = nil,
+    cat_index = 2, -- Inicia en "Leyendo"
+    item_index = 1,
+    refresh_counter = 0,
+    covers_fullscreen = true,
+}
+
+function XMBView:init()
+    self.theme = EXMBTheme:new(self.plugin_path)
+    self.hit_cats = {}
+    self.hit_items = {}
+    self.hit_quick_rows = {}
+    self.quick_open = false
+    self.quick_focus = 1
+    self.quick_scroll = 0
+    self.drill_stack = {}
+
+    self:updateLayoutMetrics()
+    self:buildCategories()
+end
+
+function XMBView:updateLayoutMetrics()
+    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
+    self.ges_events = {
+        Swipe = { GestureRange:new{ ges = "swipe", range = self.dimen } },
+        Tap   = { GestureRange:new{ ges = "tap",   range = self.dimen } },
+        Hold  = { GestureRange:new{ ges = "hold",  range = self.dimen } },
+    }
+end
+
+function XMBView:onScreenResize()
+    self.theme:clearCache()
+    self:updateLayoutMetrics()
+    UIManager:setDirty(self, "full")
+    return true
+end
+
+function XMBView:onCloseWidget()
+    if self.theme then
+        self.theme:free()
+    end
+    if self.onClosed then
+        self.onClosed()
+    end
+end
+
+------------------------------------------------------------------------
+-- Integración nativa con el árbol completo de menús/plugins de KOReader
+------------------------------------------------------------------------
+function XMBView:ensureKOReaderMenu()
+    if not self.ui or not self.ui.menu then return nil end
+    if self.ui.menu.tab_item_table == nil and self.ui.menu.setUpdateItemTable then
+        pcall(self.ui.menu.setUpdateItemTable, self.ui.menu)
+    end
+    return self.ui.menu
+end
+
+function XMBView:makeTouchMenuProxy()
+    local view = self
+    return {
+        updateItems = function()
+            view:refreshCurrentDrill()
+            UIManager:setDirty(view, "ui")
+        end,
+        closeMenu = function()
+            UIManager:setDirty(view, "ui")
+        end,
+    }
+end
+
+function XMBView:convertKOReaderMenuEntries(entries, back_label)
+    local items = {}
+    if back_label then
+        table.insert(items, {
+            title = "Volver",
+            sub = back_label,
+            icon = "sub_back",
+            action = function()
+                self:popDrill()
+            end,
+        })
+    end
+    if type(entries) ~= "table" then return items end
+
+    local proxy = self:makeTouchMenuProxy()
+    for _, entry in ipairs(entries) do
+        if type(entry) == "table" then
+            local title = nil
+            if type(entry.text_func) == "function" then
+                local ok_t, val = pcall(entry.text_func)
+                if ok_t then title = val end
+            else
+                title = entry.text
+            end
+
+            if title and title ~= "" and title ~= "e-XMB (PSP)" then
+                local enabled = true
+                if type(entry.enabled_func) == "function" then
+                    local ok_e, en = pcall(entry.enabled_func)
+                    if ok_e and en == false then enabled = false end
+                end
+
+                local sub_table = entry.sub_item_table
+                if not sub_table and type(entry.sub_item_table_func) == "function" then
+                    local ok_s, st = pcall(entry.sub_item_table_func)
+                    if ok_s and type(st) == "table" then sub_table = st end
+                end
+
+                local has_sub = (type(sub_table) == "table" and #sub_table > 0)
+                    or (type(entry.sub_item_table_func) == "function")
+
+                local sub_text = ""
+                if type(entry.checked_func) == "function" then
+                    local ok_c, chk = pcall(entry.checked_func)
+                    if ok_c then
+                        if entry.radio then
+                            sub_text = chk and "● Seleccionado" or "○ No seleccionado"
+                        else
+                            sub_text = chk and "● Activado" or "○ Desactivado"
+                        end
+                    end
+                elseif has_sub then
+                    sub_text = "Abrir submenú ›"
+                elseif not enabled then
+                    sub_text = "No disponible"
+                end
+
+                local icon_name = has_sub and "sub_folder" or "sub_setting"
+                local captured_entry = entry
+                local captured_title = title
+
+                table.insert(items, {
+                    title = title,
+                    sub = sub_text,
+                    icon = icon_name,
+                    action = function()
+                        if not enabled then return end
+                        if has_sub then
+                            local loader = function()
+                                local resolved_sub = captured_entry.sub_item_table
+                                if type(captured_entry.sub_item_table_func) == "function" then
+                                    local ok_r, res = pcall(captured_entry.sub_item_table_func)
+                                    if ok_r and type(res) == "table" then resolved_sub = res end
+                                end
+                                return self:convertKOReaderMenuEntries(resolved_sub, "Subir desde " .. captured_title)
+                            end
+                            self:pushDrill(captured_title, loader(), loader)
+                        elseif type(captured_entry.callback) == "function" then
+                            pcall(captured_entry.callback, proxy)
+                            self:refreshCurrentDrill()
+                            self:triggerRefresh()
+                        end
+                    end,
+                })
+            end
+        end
+    end
+    return items
+end
+
+function XMBView:findKOReaderTabByIcon(icon_id)
+    local menu = self:ensureKOReaderMenu()
+    if not menu or not menu.tab_item_table then return nil end
+    for _, tab in ipairs(menu.tab_item_table) do
+        if tab and tab.icon == icon_id then return tab end
+    end
+    return nil
+end
+
+function XMBView:findMenuItemByKey(key)
+    local menu = self:ensureKOReaderMenu()
+    if not menu or not menu.menu_items then return nil end
+    return menu.menu_items[key]
+end
+
+------------------------------------------------------------------------
+-- Lectura de historial, carpetas y colecciones reales
+------------------------------------------------------------------------
+function XMBView:readProgressText(filepath)
+    local ext = filepath:match("%.([^%.]+)$")
+    local ext_label = ext and ext:upper() or ""
+    if DocSettings:hasSidecarFile(filepath) then
+        local ok, ds = pcall(DocSettings.open, DocSettings, filepath)
+        if ok and ds then
+            local pct = ds:readSetting("percent_finished")
+            if pct then
+                local pct_str = string.format("Leído %d%%", math.floor(pct * 100 + 0.5))
+                return ext_label ~= "" and (pct_str .. "  ·  " .. ext_label) or pct_str
+            end
+        end
+    end
+    return ext_label
+end
+
+function XMBView:getRecentBooks()
+    local items = {}
+    pcall(ReadHistory.reload, ReadHistory)
+    for i, entry in ipairs(ReadHistory.hist or {}) do
+        if i > 18 then break end
+        if entry.file and util.fileExists(entry.file) then
+            local _, filename = util.splitFilePathName(entry.file)
+            local sub = self:readProgressText(entry.file)
+            table.insert(items, {
+                title = filename:gsub("%.[^%.]+$", ""),
+                sub = sub ~= "" and sub or entry.file,
+                icon = "sub_book",
+                filepath = entry.file,
+            })
+        end
+    end
+    if #items == 0 then
+        table.insert(items, {
+            title = "Sin lecturas recientes",
+            sub = "Abre un libro desde Biblioteca o Manga",
+            icon = "sub_book",
+        })
+    end
+    return items
+end
+
+function XMBView:scanFolder(dir_path, extensions, include_back)
+    local folders, files = {}, {}
+    if lfs.attributes(dir_path, "mode") ~= "directory" then
+        return {
+            { title = "Carpeta no encontrada", sub = dir_path, icon = "sub_folder" },
+        }
+    end
+
+    for name in lfs.dir(dir_path) do
+        if name ~= "." and name ~= ".." and name:sub(1, 1) ~= "." and not name:match("%.sdr$") then
+            local full = dir_path .. "/" .. name
+            local mode = lfs.attributes(full, "mode")
+            if mode == "directory" then
+                table.insert(folders, {
+                    title = name,
+                    sub = "Carpeta",
+                    icon = "sub_folder",
+                    action = function()
+                        local loader = function()
+                            return self:scanFolder(full, extensions, true)
+                        end
+                        self:pushDrill(name, loader(), loader)
+                    end,
+                })
+            elseif mode == "file" then
+                local ext = name:match("%.([^%.]+)$")
+                if ext and extensions[ext:lower()] then
+                    table.insert(files, {
+                        title = name:gsub("%.[^%.]+$", ""),
+                        sub = self:readProgressText(full),
+                        icon = "sub_book",
+                        filepath = full,
+                    })
+                end
+            end
+        end
+    end
+
+    table.sort(folders, function(a, b) return a.title:lower() < b.title:lower() end)
+    table.sort(files, function(a, b) return a.title:lower() < b.title:lower() end)
+
+    local items = {}
+    if include_back then
+        table.insert(items, {
+            title = "Volver",
+            sub = "Subir al nivel anterior",
+            icon = "sub_back",
+            action = function() self:popDrill() end,
+        })
+    end
+    for _, f in ipairs(folders) do table.insert(items, f) end
+    for _, f in ipairs(files) do table.insert(items, f) end
+
+    if (#items == 0) or (include_back and #items == 1) then
+        table.insert(items, { title = "Carpeta vacía", sub = dir_path, icon = "sub_folder" })
+    end
+    return items
+end
+
+function XMBView:getCollections()
+    local items = {}
+    if not ReadCollection or not ReadCollection.coll then
+        return {
+            { title = "Colecciones no disponibles", sub = "Crea colecciones en KOReader", icon = "sub_folder" },
+        }
+    end
+
+    local names = {}
+    for coll_name, coll_data in pairs(ReadCollection.coll) do
+        if type(coll_name) == "string" and type(coll_data) == "table" then
+            table.insert(names, coll_name)
+        end
+    end
+    table.sort(names, function(a, b) return a:lower() < b:lower() end)
+
+    for _, coll_name in ipairs(names) do
+        local coll_data = ReadCollection.coll[coll_name]
+        local books = {}
+        for k, entry in pairs(coll_data) do
+            local fp = nil
+            if type(entry) == "table" and type(entry.file) == "string" then
+                fp = entry.file
+            elseif type(k) == "string" and k ~= "settings" then
+                fp = k
+            end
+            if fp and util.fileExists(fp) then
+                local _, filename = util.splitFilePathName(fp)
+                table.insert(books, {
+                    title = filename:gsub("%.[^%.]+$", ""),
+                    sub = self:readProgressText(fp),
+                    icon = "sub_book",
+                    filepath = fp,
+                })
+            end
+        end
+        table.sort(books, function(a, b) return a.title:lower() < b.title:lower() end)
+
+        local label = (coll_name == "favorites") and "Favoritos" or coll_name
+        table.insert(items, {
+            title = label,
+            sub = string.format("%d %s", #books, #books == 1 and "libro" or "libros"),
+            icon = "sub_folder",
+            action = function()
+                local sub_items = {
+                    { title = "Volver", sub = "Volver a Colecciones", icon = "sub_back", action = function() self:popDrill() end },
+                }
+                for _, b in ipairs(books) do table.insert(sub_items, b) end
+                if #books == 0 then
+                    table.insert(sub_items, { title = "Colección vacía", sub = "Añade libros desde KOReader", icon = "sub_book" })
+                end
+                self:pushDrill(label, sub_items)
+            end,
+        })
+    end
+
+    if #items == 0 then
+        table.insert(items, { title = "Sin colecciones", sub = "Marca favoritos o crea colecciones", icon = "sub_folder" })
+    end
+    return items
+end
+
+------------------------------------------------------------------------
+-- Submenú "Actualización del sistema" (GitHub OTA estilo PSP Oficial!)
+------------------------------------------------------------------------
+function XMBView:buildSystemUpdateItems()
+    local repo = EXMBUpdater.getRepo()
+    local repo_sub = (repo ~= "") and ("github.com/" .. repo) or "Sin configurar (toca para añadir usuario/repo)"
+    return {
+        {
+            title = "Volver",
+            sub = "Volver a Ajustes",
+            icon = "sub_back",
+            action = function() self:popDrill() end,
+        },
+        {
+            title = "Buscar actualización (GitHub)",
+            sub = "Comprueba, descarga e instala nueva versión ›",
+            icon = "cat_network",
+            action = function()
+                EXMBUpdater.startUpdateCheck(self.plugin_path, self.theme.theme)
+            end,
+        },
+        {
+            title = "Configurar repositorio GitHub",
+            sub = repo_sub,
+            icon = "sub_setting",
+            action = function()
+                EXMBUpdater.promptConfigureRepo(function()
+                    self:refreshCurrentDrill()
+                    UIManager:setDirty(self, "ui")
+                end)
+            end,
+        },
+        {
+            title = "Versión instalada: KSP OS v" .. EXMBUpdater.VERSION,
+            sub = "Kindle Paperwhite 6 · Assets E-Ink 16-grises prerenderizados",
+            icon = "ic_info",
+            action = function() end,
+        },
+    }
+end
+
+------------------------------------------------------------------------
+-- Categorías Ajustes, Manga y Red
+------------------------------------------------------------------------
+function XMBView:buildSettingsItems()
+    local is_autostart = G_reader_settings:isTrue(EXMB_AUTOSTART_KEY)
+    local notif_skin = EXMBSkin.isNotificationSkinEnabled()
+    local repo = EXMBUpdater.getRepo()
+
+    local items = {
+        -- 1. Exacto como el XMB oficial de Sony PSP: "Actualización del sistema" arriba del todo!
+        {
+            title = "Actualización del sistema",
+            sub = (repo ~= "") and ("GitHub: " .. repo .. " · v" .. EXMBUpdater.VERSION) or ("Configurar repo GitHub · v" .. EXMBUpdater.VERSION),
+            icon = "cat_network",
+            action = function()
+                local loader = function() return self:buildSystemUpdateItems() end
+                self:pushDrill("Actualización del sistema", loader(), loader)
+            end,
+        },
+        -- 2. Conexión USB (KindleMTP / pantalla PSP USB oficial!)
+        {
+            title = "Conexión USB (KindleMTP)",
+            sub = "Transferir libros/mangas por cable USB",
+            icon = "cat_usb",
+            action = function()
+                local mtp = self:findMenuItemByKey("kindlemtp") or self:findMenuItemByKey("usbms")
+                if mtp and type(mtp.callback) == "function" then
+                    pcall(mtp.callback, self:makeTouchMenuProxy())
+                else
+                    UIManager:show(Dialogs.PSPUSBView:new{
+                        plugin_path = self.plugin_path,
+                        theme_id = self.theme.theme,
+                    })
+                end
+            end,
+        },
+        {
+            title = "Tema visual e-XMB",
+            sub = self.theme:getLabel() .. " (toca para cambiar)",
+            icon = "sub_setting",
+            action = function()
+                local nxt = EXMBTheme.cycleTheme(self.theme.theme)
+                self.theme:setTheme(nxt)
+                self.categories[1].items = self:buildSettingsItems()
+                UIManager:setDirty(self, "full")
+            end,
+        },
+        {
+            title = "Rotar pantalla (Horizontal PSP / Vertical)",
+            sub = (self.dimen.w > self.dimen.h) and "Actual: Horizontal PSP" or "Actual: Vertical",
+            icon = "ic_rotate",
+            action = function()
+                UIManager:broadcastEvent(Event:new("SwapRotation"))
+                UIManager:nextTick(function()
+                    self:onScreenResize()
+                    self.categories[1].items = self:buildSettingsItems()
+                end)
+            end,
+        },
+        {
+            title = "Abrir e-XMB al iniciar KOReader",
+            sub = is_autostart and "● Activado" or "○ Desactivado",
+            icon = "sub_setting",
+            action = function()
+                G_reader_settings:saveSetting(EXMB_AUTOSTART_KEY, not is_autostart)
+                self.categories[1].items = self:buildSettingsItems()
+                self:triggerRefresh()
+            end,
+        },
+        {
+            title = "Notificaciones en barra superior PSP",
+            sub = notif_skin and "● Activado (HUD translúcido PSP)" or "○ Desactivado (KOReader nativo)",
+            icon = "sub_setting",
+            action = function()
+                G_reader_settings:saveSetting(EXMBSkin.SKIN_NOTIF_KEY, not notif_skin)
+                self.categories[1].items = self:buildSettingsItems()
+                self:triggerRefresh()
+            end,
+        },
+        {
+            title = "Refresco completo de pantalla",
+            sub = "Elimina ghosting Carta 1300",
+            icon = "sub_setting",
+            action = function()
+                self.refresh_counter = 0
+                UIManager:setDirty(self, "full")
+            end,
+        },
+    }
+
+    local setting_tab = self:findKOReaderTabByIcon("appbar.settings")
+    if setting_tab then
+        for _, it in ipairs(self:convertKOReaderMenuEntries(setting_tab, nil)) do
+            table.insert(items, it)
+        end
+    end
+
+    local extra_tabs = {
+        { icon = "appbar.tools",       title = "Herramientas y Plugins", sub = "Meguru, Rakuyomi, Calibre, estadísticas, parches ›" },
+        { icon = "appbar.filebrowser", title = "Ajustes del explorador", sub = "Vista, filtros, orden, iniciar con ›" },
+        { icon = "appbar.search",      title = "Búsqueda, Diccionario y OPDS", sub = "Buscar libros, Wikipedia, catálogos OPDS ›" },
+        { icon = "appbar.menu",        title = "Sistema, Ayuda y Salir", sub = "Reiniciar, suspender, salir de KOReader ›" },
+    }
+    for _, spec in ipairs(extra_tabs) do
+        local tab_data = self:findKOReaderTabByIcon(spec.icon)
+        if tab_data and #tab_data > 0 then
+            table.insert(items, {
+                title = spec.title,
+                sub = spec.sub,
+                icon = "sub_folder",
+                action = function()
+                    local loader = function()
+                        return self:convertKOReaderMenuEntries(tab_data, "Volver a Ajustes")
+                    end
+                    self:pushDrill(spec.title, loader(), loader)
+                end,
+            })
+        end
+    end
+
+    table.insert(items, {
+        title = "Volver al explorador nativo de KOReader",
+        sub = "Cerrar vista e-XMB",
+        icon = "sub_back",
+        action = function()
+            if self.onCloseXMB then self.onCloseXMB() end
+        end,
+    })
+    return items
+end
+
+function XMBView:buildMangaItems(manga_dir)
+    local items = {}
+    -- Acceso directo a Rakuyomi si está instalado en KOReader
+    local raku = self:findMenuItemByKey("rakuyomi")
+    if raku then
+        local conv = self:convertKOReaderMenuEntries({ raku }, nil)
+        for _, it in ipairs(conv) do
+            it.icon = "cat_manga"
+            table.insert(items, it)
+        end
+    end
+    local scanned = self:scanFolder(manga_dir, MANGA_EXTS, false)
+    for _, it in ipairs(scanned) do
+        table.insert(items, it)
+    end
+    return items
+end
+
+function XMBView:buildNetworkItems()
+    local items = {
+        {
+            title = "Buscar actualización de e-XMB (GitHub)",
+            sub = "Versión instalada v" .. EXMBUpdater.VERSION,
+            icon = "cat_network",
+            action = function()
+                EXMBUpdater.startUpdateCheck(self.plugin_path, self.theme.theme)
+            end,
+        },
+    }
+
+    local net_item = self:findMenuItemByKey("network")
+    if net_item and type(net_item.sub_item_table) == "table" then
+        for _, it in ipairs(self:convertKOReaderMenuEntries(net_item.sub_item_table, nil)) do
+            table.insert(items, it)
+        end
+    else
+        local wifi_on = false
+        if NetworkMgr and NetworkMgr.isWifiOn then
+            local ok, on = pcall(NetworkMgr.isWifiOn, NetworkMgr)
+            if ok then wifi_on = on end
+        end
+        table.insert(items, {
+            title = "Wi-Fi",
+            sub = wifi_on and "● Wi-Fi activado" or "○ Wi-Fi desactivado",
+            icon = "sub_setting",
+            action = function()
+                if NetworkMgr then
+                    if wifi_on and NetworkMgr.toggleWifiOff then
+                        pcall(NetworkMgr.toggleWifiOff, NetworkMgr, nil, true)
+                    elseif NetworkMgr.toggleWifiOn then
+                        pcall(NetworkMgr.toggleWifiOn, NetworkMgr, nil, false, true)
+                    end
+                end
+                UIManager:scheduleIn(1, function()
+                    self:refreshCurrentDrill()
+                    UIManager:setDirty(self, "ui")
+                end)
+            end,
+        })
+    end
+
+    for _, key in ipairs({ "opds", "rakuyomi", "calibre", "cloud_storage", "ssh" }) do
+        local entry = self:findMenuItemByKey(key)
+        if entry then
+            for _, it in ipairs(self:convertKOReaderMenuEntries({ entry }, nil)) do
+                local dup = false
+                for _, existing in ipairs(items) do
+                    if existing.title == it.title then dup = true; break end
+                end
+                if not dup then table.insert(items, it) end
+            end
+        end
+    end
+    return items
+end
+
+function XMBView:buildCategories()
+    local home_dir = G_reader_settings:readSetting("home_dir") or "/mnt/us/documents"
+    self.books_dir = firstExistingDir({ "/mnt/us/Books", home_dir .. "/Books", home_dir, "/mnt/us/documents" })
+    self.manga_dir = firstExistingDir({ "/mnt/us/Mangas", "/mnt/us/Manga", home_dir .. "/Mangas", home_dir .. "/Manga", home_dir })
+
+    self.categories = {
+        { id = "settings",    label = "Ajustes",     icon = "cat_settings",    items = self:buildSettingsItems(), refresh_fn = function() return self:buildSettingsItems() end },
+        { id = "reading",     label = "Leyendo",     icon = "cat_reading",     items = self:getRecentBooks(),     refresh_fn = function() return self:getRecentBooks() end },
+        { id = "library",     label = "Biblioteca",  icon = "cat_library",     items = self:scanFolder(self.books_dir, BOOK_EXTS, false) },
+        { id = "manga",       label = "Manga",       icon = "cat_manga",       items = self:buildMangaItems(self.manga_dir), refresh_fn = function() return self:buildMangaItems(self.manga_dir) end },
+        { id = "collections", label = "Colecciones", icon = "cat_collections", items = self:getCollections(),     refresh_fn = function() return self:getCollections() end },
+        { id = "network",     label = "Red",         icon = "cat_network",     items = self:buildNetworkItems(),  refresh_fn = function() return self:buildNetworkItems() end },
+    }
+end
+
+function XMBView:getActiveItems()
+    if #self.drill_stack > 0 then
+        return self.drill_stack[#self.drill_stack].items
+    end
+    return self.categories[self.cat_index].items or {}
+end
+
+function XMBView:refreshCurrentDrill()
+    if #self.drill_stack > 0 then
+        local top = self.drill_stack[#self.drill_stack]
+        if top.loader then
+            top.items = top.loader()
+            if self.item_index > #top.items then
+                self.item_index = math.max(1, #top.items)
+            end
+        end
+    else
+        local cat = self.categories[self.cat_index]
+        if cat and cat.refresh_fn then
+            cat.items = cat.refresh_fn()
+            if self.item_index > #cat.items then
+                self.item_index = math.max(1, #cat.items)
+            end
+        end
+    end
+end
+
+function XMBView:pushDrill(label, items, loader)
+    table.insert(self.drill_stack, {
+        label = label,
+        items = items,
+        loader = loader,
+        saved_index = self.item_index,
+    })
+    self.item_index = (#items >= 2) and 2 or 1
+    self:triggerRefresh()
+end
+
+function XMBView:popDrill()
+    if #self.drill_stack == 0 then return end
+    local popped = table.remove(self.drill_stack)
+    self.item_index = popped.saved_index or 1
+    self:refreshCurrentDrill()
+    self:triggerRefresh()
+end
+
+function XMBView:triggerRefresh()
+    self.refresh_counter = self.refresh_counter + 1
+    if self.refresh_counter >= 8 then
+        self.refresh_counter = 0
+        UIManager:setDirty(self, "full")
+    else
+        UIManager:setDirty(self, "ui")
+    end
+end
+
+------------------------------------------------------------------------
+-- Panel Lateral Derecho Oficial PSP (Ref capturas 03, 04, 05!)
+-- Sin cajas pesadas: panel translúcido prerenderizado + sombra izquierda + subrayado blanco
+------------------------------------------------------------------------
+function XMBView:buildQuickItems()
+    local items = self:getActiveItems()
+    local cur_item = items[self.item_index]
+
+    local powerd = Device:hasFrontlight() and Device:getPowerDevice() or nil
+    local fl_on, fl_int, fl_warm = false, 0, 0
+    if powerd then
+        local ok_on, v_on = pcall(powerd.isFrontlightOn, powerd)
+        if ok_on then fl_on = v_on end
+        local ok_i, v_i = pcall(powerd.frontlightIntensity, powerd)
+        if ok_i and v_i then fl_int = v_i end
+        if Device:hasNaturalLight() and powerd.frontlightWarmth then
+            local ok_w, v_w = pcall(powerd.frontlightWarmth, powerd)
+            if ok_w and v_w then fl_warm = v_w end
+        end
+    end
+
+    local wifi_on = false
+    if NetworkMgr and NetworkMgr.isWifiOn then
+        local ok_w, v_w = pcall(NetworkMgr.isWifiOn, NetworkMgr)
+        if ok_w then wifi_on = v_w end
+    end
+
+    local night_on = G_reader_settings:isTrue("night_mode")
+    local q = {}
+
+    -- Si el ítem activo es un libro/manga, poner Abrir + Información arriba (exacto como captura 04!)
+    if cur_item and cur_item.filepath then
+        table.insert(q, {
+            title = "Abrir",
+            sub = cur_item.title,
+            action = function()
+                self.quick_open = false
+                if self.onOpenBook then self.onOpenBook(cur_item.filepath) end
+            end,
+        })
+        table.insert(q, {
+            title = "Información",
+            sub = "Ficha PSP, portada y sinopsis",
+            action = function()
+                self.quick_open = false
+                UIManager:show(Dialogs.PSPBookInfoView:new{
+                    plugin_path = self.plugin_path,
+                    filepath = cur_item.filepath,
+                    title = cur_item.title,
+                    theme_id = self.theme.theme,
+                    onRead = function(fp)
+                        if self.onOpenBook then self.onOpenBook(fp) end
+                    end,
+                })
+            end,
+        })
+    end
+
+    if Device:hasFrontlight() then
+        local fl_sub = fl_on
+            and (Device:hasNaturalLight() and string.format("Brillo %d · Calidez %d%%", fl_int, fl_warm) or string.format("Brillo %d", fl_int))
+            or "Luz apagada"
+        table.insert(q, {
+            title = "Brillo y calidez",
+            sub = fl_sub,
+            action = function()
+                self.quick_open = false
+                UIManager:show(Dialogs.PSPFrontlightView:new{
+                    plugin_path = self.plugin_path,
+                    theme_id = self.theme.theme,
+                    onDone = function() UIManager:setDirty(self, "ui") end,
+                })
+            end,
+        })
+        table.insert(q, {
+            title = "Luz frontal",
+            sub = fl_on and "Activada" or "Desactivada",
+            action = function()
+                if powerd and powerd.toggleFrontlight then pcall(powerd.toggleFrontlight, powerd) end
+                UIManager:setDirty(self, "ui")
+            end,
+        })
+    end
+
+    table.insert(q, {
+        title = "Wi-Fi",
+        sub = wifi_on and "Conectado" or "Desactivado",
+        action = function()
+            if NetworkMgr then
+                local cb = function() UIManager:setDirty(self, "ui") end
+                if wifi_on and NetworkMgr.toggleWifiOff then
+                    pcall(NetworkMgr.toggleWifiOff, NetworkMgr, cb, true)
+                elseif NetworkMgr.toggleWifiOn then
+                    pcall(NetworkMgr.toggleWifiOn, NetworkMgr, cb, false, true)
+                end
+            end
+            UIManager:scheduleIn(1, function() UIManager:setDirty(self, "ui") end)
+        end,
+    })
+
+    table.insert(q, {
+        title = "Modo Noche",
+        sub = night_on and "Activado" or "Desactivado",
+        action = function()
+            UIManager:broadcastEvent(Event:new("ToggleNightMode"))
+            UIManager:setDirty(self, "full")
+        end,
+    })
+
+    table.insert(q, {
+        title = "Tema e-XMB",
+        sub = self.theme:getLabel(),
+        action = function()
+            local nxt = EXMBTheme.cycleTheme(self.theme.theme)
+            self.theme:setTheme(nxt)
+            self.categories[1].items = self:buildSettingsItems()
+            UIManager:setDirty(self, "full")
+        end,
+    })
+
+    table.insert(q, {
+        title = "Rotar pantalla",
+        sub = (self.dimen.w > self.dimen.h) and "Horizontal › Vertical" or "Vertical › Horizontal",
+        action = function()
+            self.quick_open = false
+            UIManager:broadcastEvent(Event:new("SwapRotation"))
+            UIManager:nextTick(function()
+                self:onScreenResize()
+                self.categories[1].items = self:buildSettingsItems()
+            end)
+        end,
+    })
+
+    table.insert(q, {
+        title = "Actualizar e-XMB",
+        sub = "GitHub · v" .. EXMBUpdater.VERSION,
+        action = function()
+            self.quick_open = false
+            EXMBUpdater.startUpdateCheck(self.plugin_path, self.theme.theme)
+        end,
+    })
+
+    table.insert(q, {
+        title = "Refresco completo",
+        sub = "",
+        action = function()
+            self.quick_open = false
+            self.refresh_counter = 0
+            UIManager:setDirty(self, "full")
+        end,
+    })
+
+    if Device:canSuspend() then
+        table.insert(q, {
+            title = "Suspender Kindle",
+            sub = "",
+            action = function()
+                self.quick_open = false
+                UIManager:suspend()
+            end,
+        })
+    end
+
+    table.insert(q, {
+        title = "KOReader nativo",
+        sub = "",
+        action = function()
+            self.quick_open = false
+            if self.onCloseXMB then self.onCloseXMB() end
+        end,
+    })
+
+    return q
+end
+
+function XMBView:paintQuickButton(bb, x, y, w, h)
+    local s = function(px) return Screen:scaleBySize(px) end
+    local c = self.theme:getColors()
+    local f = self.theme:getFonts(w, h)
+    local label = "△ Opciones"
+    local lw = RenderText:sizeUtf8Text(0, w, f.sub, label, true).x
+    local margin_r = math.floor(w * 0.028)
+    local margin_b = math.floor(h * 0.028)
+    local bx = x + w - lw - margin_r
+    local by = y + h - margin_b
+
+    -- Leyenda discreta oficial PSP sin caja pesada
+    self.theme:paintText(bb, bx, by, f.sub, label, c.fg, nil, c.shadow)
+
+    self.hit_quick_btn = {
+        x1 = bx - s(24),
+        y1 = by - s(38),
+        x2 = x + w,
+        y2 = y + h,
+    }
+end
+
+function XMBView:paintOfficialRightPanel(bb, x, y, w, h)
+    local s = function(px) return Screen:scaleBySize(px) end
+    local c = self.theme:getColors()
+    local f = self.theme:getFonts(w, h)
+    local is_l = w > h
+
+    local pw = math.floor(w * (is_l and 0.34 or 0.48))
+    local px = x + w - pw
+    self.quick_panel_x = px
+    self.hit_quick_rows = {}
+
+    -- Fondo translúcido + sombra izquierda Gaussiana 100% prerenderizada!
+    self.theme:paintRightPanelBackdrop(bb, px, y, pw, h)
+
+    local q_items = self:buildQuickItems()
+    local pad_l = s(20)
+    local max_tw = pw - pad_l * 2
+
+    -- En vertical arrancamos un poco más arriba para mostrar todas las filas limpias sin amontonar
+    local start_y = y + math.floor(h * (is_l and 0.14 or 0.22))
+    local avail_h = (y + h - s(36)) - start_y
+    local step = math.min(s(56), math.floor(avail_h / math.max(1, #q_items)))
+
+    for idx, item in ipairs(q_items) do
+        local ry = start_y + (idx - 1) * step
+        local act = (idx == self.quick_focus)
+        self.theme:paintText(bb, px + pad_l, ry, act and f.item or f.cat, item.title, act and c.fg or c.dim, max_tw, c.shadow)
+        if act then
+            -- Firma oficial PSP: línea blanca fina bajo el ítem enfocado (captura 05!)
+            bb:paintRect(px + pad_l, ry + s(7), pw - pad_l - s(14), math.max(2, s(1.8)), c.line)
+            if item.sub and item.sub ~= "" then
+                self.theme:paintText(bb, px + pad_l, ry + s(24), f.small, item.sub, c.sub, max_tw, c.shadow)
+            end
+        elseif item.sub and item.sub ~= "" and step >= s(46) then
+            self.theme:paintText(bb, px + pad_l, ry + s(19), f.small, item.sub, c.dim, max_tw, c.shadow)
+        end
+
+        table.insert(self.hit_quick_rows, {
+            idx = idx,
+            y1 = ry - math.floor(step * 0.45),
+            y2 = ry + math.floor(step * 0.55),
+            action = item.action,
+        })
+    end
+
+    -- Triángulo blanco ▼ discreto al fondo (Ref captura 05)
+    self.theme:paintScrollDownTriangle(bb, px + pad_l + s(8), y + h - s(22))
+end
+
+------------------------------------------------------------------------
+-- Render principal del XMB (100% prerenderizado + fiel a capturas 01/02/05)
+------------------------------------------------------------------------
+function XMBView:paintTo(bb, x, y)
+    local w, h = self.dimen.w, self.dimen.h
+    local is_l = w > h
+    local s = function(px) return Screen:scaleBySize(px) end
+    local c = self.theme:getColors()
+    local f = self.theme:getFonts(w, h)
+
+    self.hit_cats = {}
+    self.hit_items = {}
+
+    -- 1. Onda PSP 8-bit prerenderizada (classic / silver / paper)
+    self.theme:paintWave(bb, x, y, w, h)
+
+    -- 2. Reloj + batería PSP [|||] arriba a la derecha
+    self.hit_status_bar = self.theme:paintStatusClock(bb, x, y, w, nil)
+
+    -- 3. Eje Horizontal X (si el panel derecho está abierto, compactamos suavemente a la izquierda como en captura 05)
+    local focal_x   = math.floor(w * (self.quick_open and 0.14 or (is_l and 0.225 or 0.24)))
+    local axis_y    = math.floor(h * 0.273)
+    local step_x    = math.floor(w * (is_l and 0.173 or 0.215))
+    local cat_big   = s(is_l and 74 or 66)
+    local cat_small = s(is_l and 60 or 52)
+
+    for idx, cat in ipairs(self.categories) do
+        local cx = focal_x + (idx - self.cat_index) * step_x
+        if (not self.quick_open or idx == self.cat_index) and cx > -cat_big and cx < w + cat_big then
+            local is_active = (idx == self.cat_index)
+            local sz = is_active and cat_big or cat_small
+
+            self.theme:paintIcon(bb, cx, axis_y, sz, cat.icon, is_active)
+
+            table.insert(self.hit_cats, {
+                idx = idx,
+                x1 = cx - math.floor(step_x / 2),
+                x2 = cx + math.floor(step_x / 2),
+                y1 = axis_y - cat_big,
+                y2 = axis_y + cat_big + s(28),
+            })
+
+            if is_active then
+                local label = cat.label
+                if #self.drill_stack > 0 then
+                    label = label .. " › " .. self.drill_stack[#self.drill_stack].label
+                end
+                local lw = RenderText:sizeUtf8Text(0, w, f.cat, label, true).x
+                local lx = math.max(s(16), cx - math.floor(lw / 2))
+                self.theme:paintText(bb, lx, axis_y + math.floor(sz / 2) + s(24), f.cat, label, c.fg, w - lx - s(16), c.shadow)
+            end
+        end
+    end
+
+    -- 4. Eje Vertical Y (línea blanca centrada con el icono activo + triángulo ◄ en subnivel/opciones)
+    local items   = self:getActiveItems()
+    local focal_y = math.floor(h * (is_l and 0.50 or 0.47))
+    local step_y  = s(is_l and 76 or 78)
+    local prev_y  = s(56)
+    local sub_big = s(is_l and 50 or 46)
+    local sub_sm  = s(is_l and 40 or 36)
+    local icon_x  = self.quick_open and (focal_x + s(56)) or focal_x
+    local tx      = icon_x + math.floor(sub_big * 0.72) + s(12)
+    local right_margin = math.floor(w * 0.018)
+
+    for idx, item in ipairs(items) do
+        local diff = idx - self.item_index
+        local iy = (diff < 0) and (math.floor(h * 0.13) + (diff + 1) * prev_y) or (focal_y + diff * step_y)
+
+        if iy > s(48) and iy < h - s(38) and (not self.quick_open or idx == self.item_index) then
+            local is_active = (idx == self.item_index)
+            local sz = is_active and sub_big or sub_sm
+
+            if is_active and (self.quick_open or #self.drill_stack > 0) then
+                self.theme:paintSublevelTriangle(bb, icon_x - math.floor(sz / 2) - s(18), iy)
+            end
+
+            self.theme:paintIcon(bb, icon_x, iy, sz, item.icon, is_active)
+
+            local max_tw = (self.quick_open and math.floor(w * (is_l and 0.66 or 0.52)) or w) - tx - right_margin
+            if is_active then
+                self.theme:paintText(bb, tx, iy - s(7), f.title, item.title or "", c.fg, max_tw, c.shadow)
+
+                local line_y = iy
+                local line_h = math.max(2, s(2))
+                if c.shadow then
+                    bb:paintRect(tx, line_y + 2, w - tx - right_margin, line_h, c.shadow_col)
+                end
+                bb:paintRect(tx, line_y, w - tx - right_margin, line_h, c.line)
+
+                if item.sub and item.sub ~= "" then
+                    self.theme:paintText(bb, tx, iy + s(21), f.sub, item.sub, c.sub, max_tw, c.shadow)
+                end
+            else
+                self.theme:paintText(bb, tx, iy + s(7), f.title, item.title or "", c.dim, max_tw, c.shadow)
+            end
+
+            table.insert(self.hit_items, {
+                idx = idx,
+                y1 = iy - math.floor(step_y / 2),
+                y2 = iy + math.floor(step_y / 2),
+            })
+        end
+    end
+
+    -- 5. Leyenda △ Opciones o Panel Lateral Derecho Oficial prerenderizado
+    if self.quick_open then
+        self:paintOfficialRightPanel(bb, x, y, w, h)
+    else
+        self:paintQuickButton(bb, x, y, w, h)
+    end
+end
+
+------------------------------------------------------------------------
+-- Interacción táctil: Tap, Swipe y Hold (mantener pulsado = △ Opciones!)
+------------------------------------------------------------------------
+function XMBView:activateCurrentItem()
+    local items = self:getActiveItems()
+    local item = items[self.item_index]
+    if not item then return end
+    if item.action then
+        item.action()
+    elseif item.filepath and self.onOpenBook then
+        self.onOpenBook(item.filepath)
+    end
+end
+
+function XMBView:switchCategory(new_idx)
+    if new_idx < 1 or new_idx > #self.categories or new_idx == self.cat_index then return end
+    self.cat_index = new_idx
+    self.item_index = 1
+    self.drill_stack = {}
+    self:refreshCurrentDrill()
+    self:triggerRefresh()
+end
+
+function XMBView:onSwipe(arg, ges)
+    local dir = ges.direction
+    if self.quick_open then
+        if dir == "east" then
+            self.quick_open = false
+            UIManager:setDirty(self, "ui")
+        end
+        return true
+    end
+    if dir == "west" then
+        self:switchCategory(self.cat_index + 1)
+        return true
+    elseif dir == "east" then
+        if #self.drill_stack > 0 then
+            self:popDrill()
+        else
+            self:switchCategory(self.cat_index - 1)
+        end
+        return true
+    elseif dir == "north" then
+        local items = self:getActiveItems()
+        if self.item_index < #items then
+            self.item_index = self.item_index + 1
+            self:triggerRefresh()
+        end
+        return true
+    elseif dir == "south" then
+        if self.item_index > 1 then
+            self.item_index = self.item_index - 1
+            self:triggerRefresh()
+        end
+        return true
+    end
+    return false
+end
+
+function XMBView:onTap(arg, ges)
+    local tx, ty = ges.pos.x, ges.pos.y
+
+    if self.quick_open then
+        if tx < (self.quick_panel_x or 0) then
+            self.quick_open = false
+            UIManager:setDirty(self, "ui")
+            return true
+        end
+        for _, row in ipairs(self.hit_quick_rows) do
+            if ty >= row.y1 and ty <= row.y2 then
+                self.quick_focus = row.idx
+                if row.action then row.action() end
+                return true
+            end
+        end
+        return true
+    end
+
+    local qb = self.hit_quick_btn
+    if qb and tx >= qb.x1 and tx <= qb.x2 and ty >= qb.y1 and ty <= qb.y2 then
+        self.quick_focus = 1
+        self.quick_open = true
+        UIManager:setDirty(self, "ui")
+        return true
+    end
+
+    local sb = self.hit_status_bar
+    if sb and tx >= sb.x1 and tx <= sb.x2 and ty >= sb.y1 and ty <= sb.y2 then
+        self.quick_focus = 1
+        self.quick_open = true
+        UIManager:setDirty(self, "ui")
+        return true
+    end
+
+    for _, box in ipairs(self.hit_cats) do
+        if tx >= box.x1 and tx <= box.x2 and ty >= box.y1 and ty <= box.y2 then
+            self:switchCategory(box.idx)
+            return true
+        end
+    end
+
+    for _, row in ipairs(self.hit_items) do
+        if ty >= row.y1 and ty <= row.y2 then
+            if row.idx == self.item_index then
+                self:activateCurrentItem()
+            else
+                self.item_index = row.idx
+                self:triggerRefresh()
+            end
+            return true
+        end
+    end
+    return true
+end
+
+function XMBView:onHold(arg, ges)
+    if self.quick_open then
+        self.refresh_counter = 0
+        UIManager:setDirty(self, "full")
+        return true
+    end
+    local ty = ges.pos.y
+    for _, row in ipairs(self.hit_items) do
+        if ty >= row.y1 and ty <= row.y2 then
+            self.item_index = row.idx
+            self.quick_focus = 1
+            self.quick_open = true
+            UIManager:setDirty(self, "ui")
+            return true
+        end
+    end
+    self.refresh_counter = 0
+    UIManager:setDirty(self, "full")
+    return true
+end
+
+return XMBView
