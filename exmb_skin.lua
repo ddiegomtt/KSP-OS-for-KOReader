@@ -11,13 +11,21 @@ local util = require("util")
 
 local EXMBTheme = require("exmb_theme")
 local Dialogs = require("exmb_dialogs")
+local ReaderUI_PSP = require("exmb_reader_ui")
 
 local ok_ss, Screensaver = pcall(require, "ui/screensaver")
 if not ok_ss then Screensaver = nil end
 
+local ok_rm, ReaderMenu = pcall(require, "apps/reader/modules/readermenu")
+if not ok_rm then ReaderMenu = nil end
+
+local ok_rc, ReaderConfig = pcall(require, "apps/reader/modules/readerconfig")
+if not ok_rc then ReaderConfig = nil end
+
 local EXMBSkin = {}
 EXMBSkin.SKIN_NOTIF_KEY = "exmb_skin_notifications"
 EXMBSkin.SKIN_SLEEP_KEY = "kspos_screensaver_enabled"
+EXMBSkin.SKIN_READER_KEY = "kspos_reader_skin_enabled"
 
 ------------------------------------------------------------------------
 -- 1. PSPReaderPanel (Ref Sony 06/08 Control Panel · Pantallas #05/#06/#07/#23)
@@ -290,6 +298,8 @@ EXMBSkin.PSPReaderPanel = PSPReaderPanel
 local orig_notif_paintTo = nil
 local orig_ss_setup = nil
 local orig_ss_expects_portrait = nil
+local orig_reader_menu_show = nil
+local orig_reader_config_show = nil
 local skin_theme = nil
 local skin_plugin_path = nil
 
@@ -303,6 +313,13 @@ end
 function EXMBSkin.isScreensaverEnabled()
     if not G_reader_settings then return true end
     local v = G_reader_settings:readSetting(EXMBSkin.SKIN_SLEEP_KEY)
+    if v == nil then return true end
+    return v == true
+end
+
+function EXMBSkin.isReaderSkinEnabled()
+    if not G_reader_settings then return true end
+    local v = G_reader_settings:readSetting(EXMBSkin.SKIN_READER_KEY)
     if v == nil then return true end
     return v == true
 end
@@ -372,6 +389,96 @@ function EXMBSkin.install(plugin_path)
                 return false
             end
             return orig_ss_expects_portrait(self)
+        end
+    end
+
+    -- C. Hook reversible para Menú Superior del Lector (EPUB, PDF y Meguru)
+    if ReaderMenu and not orig_reader_menu_show and type(ReaderMenu.onShowMenu) == "function" then
+        orig_reader_menu_show = ReaderMenu.onShowMenu
+        ReaderMenu.onShowMenu = function(self, tab_index, do_not_show)
+            if do_not_show or not EXMBSkin.isReaderSkinEnabled() or not skin_plugin_path then
+                return orig_reader_menu_show(self, tab_index, do_not_show)
+            end
+            if self.ui and self.ui.keyselection and self.ui.keyselection.stopHighlightIndicator then
+                pcall(self.ui.keyselection.stopHighlightIndicator, self.ui.keyselection, true)
+            end
+            if self.tab_item_table == nil and self.setUpdateItemTable then
+                pcall(self.setUpdateItemTable, self)
+            end
+            local ok_show = pcall(function()
+                local menu = ReaderUI_PSP.PSPReaderTopMenu:new{
+                    plugin_path = skin_plugin_path,
+                    ui = self.ui,
+                    tab_item_table = self.tab_item_table,
+                    tab_index = tab_index or self.last_tab_index or 1,
+                    onCloseMenu = function(last_idx)
+                        self.last_tab_index = last_idx or self.last_tab_index
+                        self.menu_container = nil
+                        if self.onCloseReaderMenu then pcall(self.onCloseReaderMenu, self) end
+                    end,
+                    onOpenNative = function()
+                        orig_reader_menu_show(self, tab_index, false)
+                    end,
+                    onGoHome = function()
+                        if self.ui and self.ui.onClose then
+                            self.ui:onClose()
+                        end
+                    end,
+                }
+                self.menu_container = menu
+                UIManager:show(menu)
+            end)
+            if not ok_show then
+                return orig_reader_menu_show(self, tab_index, do_not_show)
+            end
+            return true
+        end
+    end
+
+    -- D. Hook reversible para Panel Inferior del Lector (EPUB CreOptions, PDF KoptOptions y Meguru 5-tabs!)
+    if ReaderConfig and not orig_reader_config_show and type(ReaderConfig.onShowConfigMenu) == "function" then
+        orig_reader_config_show = ReaderConfig.onShowConfigMenu
+        ReaderConfig.onShowConfigMenu = function(self)
+            if not EXMBSkin.isReaderSkinEnabled() or not skin_plugin_path then
+                return orig_reader_config_show(self)
+            end
+            local captured_options = self.options
+            local ok_cfg = pcall(function()
+                self.config_dialog = ReaderUI_PSP.PSPConfigDialog:new{
+                    plugin_path = skin_plugin_path,
+                    document = self.document,
+                    ui = self.ui,
+                    configurable = self.configurable,
+                    config_options = captured_options,
+                    panel_index = self.last_panel_index or 1,
+                    is_always_active = true,
+                    covers_footer = true,
+                    close_callback = function()
+                        if self.onCloseCallback then self:onCloseCallback() end
+                    end,
+                    onOpenNative = function()
+                        local prev = self.options
+                        self.options = captured_options
+                        orig_reader_config_show(self)
+                        self.options = prev
+                    end,
+                }
+                if self.ui and self.ui.keyselection and self.ui.keyselection.stopHighlightIndicator then
+                    pcall(self.ui.keyselection.stopHighlightIndicator, self.ui.keyselection, true)
+                end
+                if self.ui then
+                    self.ui:handleEvent(Event:new("DisableHinting"))
+                end
+                self.config_dialog:onShowConfigPanel(self.last_panel_index or 1)
+                UIManager:show(self.config_dialog)
+                if self.ui then
+                    self.ui:handleEvent(Event:new("HandledAsSwipe"))
+                end
+            end)
+            if not ok_cfg then
+                return orig_reader_config_show(self)
+            end
+            return true
         end
     end
 end

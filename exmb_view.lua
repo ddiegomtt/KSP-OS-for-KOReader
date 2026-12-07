@@ -464,6 +464,7 @@ function XMBView:buildSettingsItems()
     local is_autostart = G_reader_settings:isTrue(EXMB_AUTOSTART_KEY)
     local notif_skin = EXMBSkin.isNotificationSkinEnabled()
     local sleep_skin = EXMBSkin.isScreensaverEnabled()
+    local reader_skin = EXMBSkin.isReaderSkinEnabled()
     local repo = EXMBUpdater.getRepo()
 
     local items = {
@@ -547,6 +548,16 @@ function XMBView:buildSettingsItems()
             icon = "sub_setting",
             action = function()
                 G_reader_settings:saveSetting(EXMB_AUTOSTART_KEY, not is_autostart)
+                self.categories[1].items = self:buildSettingsItems()
+                self:triggerRefresh()
+            end,
+        },
+        {
+            title = "Menús PSP en lector y Meguru",
+            sub = reader_skin and "● Activado (menú superior e inferior PSP)" or "○ Desactivado (menús nativos KOReader)",
+            icon = "cat_reading",
+            action = function()
+                G_reader_settings:saveSetting(EXMBSkin.SKIN_READER_KEY, not reader_skin)
                 self.categories[1].items = self:buildSettingsItems()
                 self:triggerRefresh()
             end,

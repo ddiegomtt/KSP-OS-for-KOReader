@@ -155,6 +155,17 @@ function EXMB:addToMainMenu(menu_items)
     })
 
     table.insert(sub, {
+        text = _("Menús PSP en lector y Meguru"),
+        checked_func = function()
+            return EXMBSkin.isReaderSkinEnabled()
+        end,
+        callback = function()
+            local nxt = not EXMBSkin.isReaderSkinEnabled()
+            G_reader_settings:saveSetting(EXMBSkin.SKIN_READER_KEY, nxt)
+        end,
+    })
+
+    table.insert(sub, {
         text = _("Pantalla de reposo KSP OS (Vertical/Horizontal)"),
         checked_func = function()
             return EXMBSkin.isScreensaverEnabled()
