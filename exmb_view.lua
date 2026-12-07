@@ -105,6 +105,46 @@ function XMBView:onNotCharging()
     return false
 end
 
+function XMBView:onExit()
+    UIManager:close(self)
+    return false
+end
+
+function XMBView:onRestart()
+    UIManager:close(self)
+    return false
+end
+
+function XMBView:exitToKindle()
+    if G_reader_settings then
+        G_reader_settings:saveSetting("kspos_shell_active", false)
+    end
+    UIManager:close(self)
+    UIManager:broadcastEvent(Event:new("Exit"))
+    UIManager:nextTick(function()
+        if UIManager.quit then
+            pcall(UIManager.quit, UIManager, 0)
+        end
+    end)
+end
+
+function XMBView:promptExitChoice()
+    UIManager:show(Dialogs.PSPConfirmDialog:new{
+        plugin_path = self.plugin_path,
+        theme_id = self.theme.theme,
+        header = "Salir de KSP OS",
+        message = "¿Quieres salir de KOReader para volver al Kindle normal, o ir al explorador nativo de KOReader?",
+        ok_text = "Salir al Kindle normal",
+        cancel_text = "Ir a KOReader nativo",
+        onConfirm = function()
+            self:exitToKindle()
+        end,
+        onCancel = function()
+            if self.onCloseXMB then self.onCloseXMB() end
+        end,
+    })
+end
+
 function XMBView:onCloseWidget()
     if self.theme then
         self.theme:free()
@@ -1199,8 +1239,17 @@ function XMBView:buildQuickItems()
     end
 
     table.insert(q, {
+        title = "Salir al Kindle normal",
+        sub = "Cerrar KOReader y volver a Kindle",
+        action = function()
+            self.quick_open = false
+            self:exitToKindle()
+        end,
+    })
+
+    table.insert(q, {
         title = "KOReader nativo",
-        sub = "",
+        sub = "Cerrar solo KSP OS",
         action = function()
             self.quick_open = false
             if self.onCloseXMB then self.onCloseXMB() end
@@ -1531,7 +1580,7 @@ function XMBView:onTap(arg, ges)
 
     local eb = self.hit_exit_btn
     if eb and tx >= eb.x1 and tx <= eb.x2 and ty >= eb.y1 and ty <= eb.y2 then
-        if self.onCloseXMB then self.onCloseXMB() end
+        self:promptExitChoice()
         return true
     end
 
