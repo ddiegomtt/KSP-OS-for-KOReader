@@ -1,8 +1,8 @@
 #!/bin/sh
 # ==============================================================================
 # Instalador de arranque RÁPIDO en KOReader + Pantalla de Carga PSP (KSP OS)
-# Arranca directo desde la pantalla de carga con splash estilo Sony PSP.
-# Compatible con Kindle Paperwhite 6 / FW 5.x (ejecutar desde KOReader o SSH)
+# Descarga primero el módulo splash/lab126_gui de Amazon para que la barra de
+# carga de Kindle NUNCA quede encima de la pantalla de carga PSP ni de KSP OS.
 # ==============================================================================
 
 set -u
@@ -35,19 +35,25 @@ if [ ! -x "${KOREADER_SH}" ] && [ ! -f "${KOREADER_SH}" ]; then
     exit 1
 fi
 
-# Copiar imágenes de carga estilo PSP a /mnt/us/koreader/ para acceso directo en boot
+# Copiar imágenes de carga estilo PSP a /mnt/us/koreader/ (priorizando boot_ksp_1/2)
 if [ -f "${KSP_BOOT_SRC}/boot_ksp_1.png" ]; then
     cp -f "${KSP_BOOT_SRC}/boot_ksp_1.png" "${KOREADER_DIR}/boot_ksp_1.png"
-fi
-if [ -f "${KSP_BOOT_SRC}/boot_ksp_2.png" ]; then
-    cp -f "${KSP_BOOT_SRC}/boot_ksp_2.png" "${KOREADER_DIR}/boot_ksp_2.png"
+elif [ -f "${KSP_BOOT_SRC}/boot_horizon_dark_1.png" ]; then
+    cp -f "${KSP_BOOT_SRC}/boot_horizon_dark_1.png" "${KOREADER_DIR}/boot_ksp_1.png"
 fi
 
-# 2. Crear el script lanzador temprano con pantalla de carga PSP (fbink)
-echo "[1/4] Creando ${AUTOSTART_SH} (splash PSP + --framework_stop)..."
+if [ -f "${KSP_BOOT_SRC}/boot_ksp_2.png" ]; then
+    cp -f "${KSP_BOOT_SRC}/boot_ksp_2.png" "${KOREADER_DIR}/boot_ksp_2.png"
+elif [ -f "${KSP_BOOT_SRC}/boot_horizon_dark_2.png" ]; then
+    cp -f "${KSP_BOOT_SRC}/boot_horizon_dark_2.png" "${KOREADER_DIR}/boot_ksp_2.png"
+fi
+
+# 2. Crear el script lanzador con descarga limpia de blanket/splash + splash PSP
+echo "[1/4] Creando ${AUTOSTART_SH} (unload splash + PSP coldboot + --framework_stop)..."
 cat << 'EOF' > "${AUTOSTART_SH}"
 #!/bin/sh
 # Lanzador temprano de KOReader con pantalla de carga estilo Sony PSP (KSP OS)
+# Descarga com.lab126.blanket/splash y detiene lab126_gui ANTES de dibujar el splash PSP.
 
 trap "" HUP TERM
 
@@ -73,19 +79,27 @@ log() {
 show_splash() {
     IMG="$1"
     FLAGS="$2"
-    if [ ! -f "${IMG}" ] || [ ! -f "${FBINK_SRC}" ]; then
+    if [ ! -f "${IMG}" ]; then
+        log "[WARN] Splash no encontrado: ${IMG}"
         return
     fi
-    if [ ! -x "${FBINK_TMP}" ]; then
-        cp -pf "${FBINK_SRC}" "${FBINK_TMP}" 2>/dev/null
-        chmod 755 "${FBINK_TMP}" 2>/dev/null
+    if [ -f "${FBINK_SRC}" ]; then
+        if [ ! -x "${FBINK_TMP}" ]; then
+            cp -pf "${FBINK_SRC}" "${FBINK_TMP}" 2>>"${LOG}"
+            chmod 755 "${FBINK_TMP}" 2>>"${LOG}"
+        fi
+        if [ -x "${FBINK_TMP}" ]; then
+            "${FBINK_TMP}" -q ${FLAGS} -g "file=${IMG},w=-1,halign=CENTER,valign=CENTER" >>"${LOG}" 2>&1 && return
+        fi
     fi
-    if [ -x "${FBINK_TMP}" ]; then
-        "${FBINK_TMP}" -q ${FLAGS} -g "file=${IMG},w=-1,halign=CENTER,valign=CENTER" >/dev/null 2>&1 || true
+    # Fallback nativo de Kindle si fbink fallara
+    if command -v eips >/dev/null 2>&1; then
+        [ -n "${FLAGS}" ] && eips -c >/dev/null 2>&1 || true
+        eips -g "${IMG}" >/dev/null 2>&1 || true
     fi
 }
 
-# Esperar hasta 20 s a que /mnt/us esté montado (normalmente ya está listo en 0-1 s)
+# Esperar hasta 20 s a que /mnt/us esté montado
 i=0
 while [ ! -f "${KOREADER_SH}" ] && [ "${i}" -lt 20 ]; do
     sleep 1
@@ -117,20 +131,34 @@ if pgrep -f "reader\.lua" >/dev/null 2>&1; then
     exit 0
 fi
 
-# Buscar PNGs de carga PSP (en /mnt/us/koreader/ o dentro de kspos.koplugin/assets/boot/)
+# 1. Detener lab126_gui y descargar el módulo splash de Amazon ANTES de pintar nada
+#    (evita que la barra de carga de Kindle siga dibujándose encima del splash PSP o de KSP OS!)
+log "[BOOT] Descargando splash de Amazon y deteniendo lab126_gui..."
+if command -v lipc-set-prop >/dev/null 2>&1; then
+    lipc-set-prop com.lab126.blanket unload splash >>"${LOG}" 2>&1 || true
+fi
+stop lab126_gui >>"${LOG}" 2>&1 || true
+sleep 1
+if command -v lipc-set-prop >/dev/null 2>&1; then
+    lipc-set-prop com.lab126.blanket unload splash >>"${LOG}" 2>&1 || true
+fi
+
+# 2. Dibujar pantalla de carga estilo Sony PSP (KSP OS) en 2 pasos limpios
 BOOT_1="${KOREADER_DIR}/boot_ksp_1.png"
 BOOT_2="${KOREADER_DIR}/boot_ksp_2.png"
 [ ! -f "${BOOT_1}" ] && BOOT_1="${KOREADER_DIR}/plugins/kspos.koplugin/assets/boot/boot_ksp_1.png"
 [ ! -f "${BOOT_2}" ] && BOOT_2="${KOREADER_DIR}/plugins/kspos.koplugin/assets/boot/boot_ksp_2.png"
 
-log "[BOOT-SPLASH] Mostrando pantalla de carga KSP OS (PSP)..."
+log "[BOOT-SPLASH] Dibujando ${BOOT_1} ..."
 show_splash "${BOOT_1}" "-c -f"
 sleep 1
+log "[BOOT-SPLASH] Dibujando ${BOOT_2} ..."
 show_splash "${BOOT_2}" ""
 sleep 1
 
 rm -f "${FBINK_TMP}" 2>/dev/null || true
 
+# 3. Lanzar KOReader en modo --framework_stop (ya sin barra de carga de Amazon)
 log "[FAST-BOOT] Lanzando KOReader (--framework_stop)..."
 nohup /bin/sh "${KOREADER_SH}" --framework_stop >> "${LOG}" 2>&1 </dev/null &
 exit 0
@@ -143,7 +171,7 @@ echo "[2/4] Activando bandera de seguridad ${ENABLE_FLAG} ..."
 touch "${ENABLE_FLAG}"
 rm -f "/mnt/us/DISABLE_KOREADER_BOOT"
 
-# 4. Instalar servicio Upstart temprano (se dispara al iniciar lab126_gui, en la pantalla de carga)
+# 4. Instalar servicio Upstart temprano (se dispara al iniciar lab126_gui)
 echo "[3/4] Montando raíz en escritura (mntroot rw)..."
 cleanup_ro() {
     sync
@@ -174,10 +202,9 @@ mntroot ro
 trap - EXIT INT TERM
 
 echo ""
-echo "[OK] ¡Arranque rápido + pantalla de carga PSP (KSP OS) instalado!"
-echo " - Al reiniciar el Kindle mostrará el splash KSP OS estilo Sony PSP"
-echo "   con barra de carga en 2 pasos y abrirá KOReader automáticamente."
-echo " - Seguridad: borra /mnt/us/ENABLE_KOREADER_BOOT desde PC o usa el botón"
-echo "   'Desinstalar arranque del Kindle en KOReader' dentro de KOReader."
+echo "[OK] ¡Arranque rápido + pantalla de carga PSP (KSP OS) actualizado!"
+echo " - Descarga el splash de Amazon antes de dibujar KSP OS para que"
+echo "   la barra de Kindle nunca quede encima."
+echo " - Seguridad: borra /mnt/us/ENABLE_KOREADER_BOOT o usa 'Desinstalar'."
 echo ""
 exit 0
