@@ -12,6 +12,27 @@ local lfs = require("libs/libkoreader-lfs")
 local util = require("util")
 
 local EXMBTheme = {}
+
+------------------------------------------------------------------------
+-- Barra de estado/reloj de Kindle (pillow) sobre KSP OS
+-- koreader.sh solo la oculta en algunos casos (p. ej. no si se lanza
+-- desde KPVBooklet más de una vez). La ocultamos y la restauramos al salir.
+------------------------------------------------------------------------
+local kspos_pillow_hidden = false
+
+function EXMBTheme.hideKindleStatusBar()
+    if kspos_pillow_hidden or not Device:isKindle() then return end
+    -- koreader.sh ya se encargó: no tocar nada (él lo restaura al salir)
+    if os.getenv("PILLOW_HARD_DISABLED") == "yes" or os.getenv("PILLOW_SOFT_DISABLED") == "yes" then return end
+    kspos_pillow_hidden = true
+    os.execute([[(command -v lipc-set-prop >/dev/null 2>&1 && { lipc-set-prop com.lab126.pillow interrogatePillow '{"pillowId": "default_status_bar", "function": "nativeBridge.hideMe();"}'; lipc-set-prop com.lab126.pillow disableEnablePillow disable; }) >/dev/null 2>&1 &]])
+end
+
+function EXMBTheme.restoreKindleStatusBar()
+    if not kspos_pillow_hidden then return end
+    kspos_pillow_hidden = false
+    os.execute([[(command -v lipc-set-prop >/dev/null 2>&1 && { lipc-set-prop com.lab126.pillow disableEnablePillow enable; lipc-set-prop com.lab126.pillow interrogatePillow '{"pillowId": "default_status_bar", "function": "nativeBridge.showMe();"}'; }) >/dev/null 2>&1]])
+end
 EXMBTheme.__index = EXMBTheme
 
 EXMBTheme.THEME_KEY = "exmb_theme"
@@ -843,18 +864,24 @@ function EXMBTheme:paintStatusClock(bb, x, y, w, container_h, custom_y)
     local stat_w = RenderText:sizeUtf8Text(0, w, f.stat, status_str, true).x
     local batt_w = has_batt and s(38) or 0
     local bolt_extra = (has_batt and is_charging) and s(20) or 0
+    -- Porcentaje de batería junto al icono (misma fuente/color que el reloj, separación mínima)
+    local pct_str = has_batt and string.format("%d%%", math.max(0, math.min(100, math.floor(batt + 0.5)))) or ""
+    local pct_w = has_batt and RenderText:sizeUtf8Text(0, w, f.stat, pct_str, true).x or 0
+    local pct_gap = has_batt and s(6) or 0
     local margin_r = math.floor(w * 0.022)
     local stat_y = custom_y
         or (container_h and (y + math.floor(container_h * 0.68)))
         or (y + math.max(s(32), math.floor(Screen:getHeight() * 0.06)))
 
-    self:paintText(bb, x + w - stat_w - batt_w - bolt_extra - margin_r - (has_batt and s(8) or 0), stat_y, f.stat, status_str, c.fg, nil, c.shadow)
+    local right_x = x + w - margin_r
+    self:paintText(bb, right_x - pct_w - pct_gap - stat_w - batt_w - bolt_extra - (has_batt and s(8) or 0), stat_y, f.stat, status_str, c.fg, nil, c.shadow)
     if has_batt then
-        self:paintBattery(bb, x + w - batt_w - margin_r + s(4), stat_y - s(16), batt, is_charging)
+        self:paintBattery(bb, right_x - pct_w - pct_gap - batt_w + s(4), stat_y - s(16), batt, is_charging)
+        self:paintText(bb, right_x - pct_w, stat_y, f.stat, pct_str, c.fg, nil, c.shadow)
     end
 
     return {
-        x1 = x + w - math.max(stat_w + batt_w + bolt_extra + s(32), s(185)) - margin_r,
+        x1 = x + w - math.max(stat_w + batt_w + bolt_extra + pct_w + pct_gap + s(32), s(185)) - margin_r,
         y1 = y,
         x2 = x + w,
         y2 = stat_y + s(20),

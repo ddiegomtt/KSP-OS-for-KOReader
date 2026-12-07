@@ -209,6 +209,7 @@ function XMBView:exitToKindle()
     if G_reader_settings then
         G_reader_settings:saveSetting("kspos_shell_active", false)
     end
+    EXMBTheme.restoreKindleStatusBar()
     UIManager:close(self)
     UIManager:broadcastEvent(Event:new("Exit"))
     UIManager:nextTick(function()

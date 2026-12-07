@@ -22,12 +22,12 @@ if not ok_nm then NetworkMgr = nil end
 local EXMBTheme = require("exmb_theme")
 
 local EXMBUpdater = {}
-EXMBUpdater.VERSION = "2.0.1"
+EXMBUpdater.VERSION = "2.0.2"
 EXMBUpdater.REPO_KEY = "kspos_github_repo"
 EXMBUpdater.DEFAULT_REPO = "ddiegomtt/KSP-OS-for-KOReader"
 
 ------------------------------------------------------------------------
--- Helpers de versión, ruta segura y descarga HTTPS con redirecciones
+-- Helpers de versiÃ³n, ruta segura y descarga HTTPS con redirecciones
 ------------------------------------------------------------------------
 local function parseSemver(v)
     if type(v) ~= "string" then return 0, 0, 0 end
@@ -67,7 +67,7 @@ function EXMBUpdater.setRepo(repo)
     return clean
 end
 
--- Petición HTTP/HTTPS con manejo manual de redirecciones (necesario para GitHub Releases/zipball)
+-- PeticiÃ³n HTTP/HTTPS con manejo manual de redirecciones (necesario para GitHub Releases/zipball)
 local function httpRequestWithRedirects(url, sink_factory, extra_headers, max_hops)
     max_hops = max_hops or 6
     local cur_url = url
@@ -98,7 +98,7 @@ local function httpRequestWithRedirects(url, sink_factory, extra_headers, max_ho
             if finish_fn then pcall(finish_fn, true) end
             local loc = resp_headers and (resp_headers.location or resp_headers.Location)
             if not loc or loc == "" then
-                return nil, "Redirección sin destino (HTTP " .. tostring(code) .. ")"
+                return nil, "RedirecciÃ³n sin destino (HTTP " .. tostring(code) .. ")"
             end
             cur_url = loc
         elseif ok_req and num_code and num_code >= 200 and num_code < 300 then
@@ -147,7 +147,7 @@ local function fetchGitHubRelease(repo)
         end
     end
 
-    -- Fallback: si el repo aún no tiene Releases publicados, consultar tags
+    -- Fallback: si el repo aÃºn no tiene Releases publicados, consultar tags
     local tags_url = "https://api.github.com/repos/" .. repo .. "/tags?per_page=1"
     local tags_str, terr = httpRequestWithRedirects(tags_url, function()
         local chunks = {}
@@ -163,7 +163,7 @@ local function fetchGitHubRelease(repo)
                 version = tag:gsub("^[vV]", ""),
                 tag = tag,
                 name = "Etiqueta " .. tag,
-                notes = "Actualización desde etiqueta de GitHub (" .. tag .. ").",
+                notes = "ActualizaciÃ³n desde etiqueta de GitHub (" .. tag .. ").",
                 download_url = tdata[1].zipball_url or ("https://github.com/" .. repo .. "/archive/refs/tags/" .. tag .. ".zip"),
                 expected_size = 0,
             }, nil
@@ -187,7 +187,7 @@ local function wrapLines(text, face, max_w, max_lines)
             table.insert(lines, cur)
             cur = word
             if max_lines and #lines >= max_lines then
-                lines[#lines] = lines[#lines] .. "…"
+                lines[#lines] = lines[#lines] .. "â€¦"
                 return lines
             end
         end
@@ -199,7 +199,7 @@ local function wrapLines(text, face, max_w, max_lines)
 end
 
 ------------------------------------------------------------------------
--- Pantalla Oficial Sony PSP "Actualización del sistema" (Ref captura 12)
+-- Pantalla Oficial Sony PSP "ActualizaciÃ³n del sistema" (Ref captura 12)
 -- Estados: checking -> available / uptodate / error -> downloading -> installing -> done
 ------------------------------------------------------------------------
 local PSPUpdateWizardView = InputContainer:extend{
@@ -214,7 +214,7 @@ function PSPUpdateWizardView:init()
     self.theme = EXMBTheme:new(self.plugin_path, self.theme_id)
     self.state = "checking"
     self.progress = 0.12
-    self.status_title = "Buscando actualizaciones…"
+    self.status_title = "Buscando actualizacionesâ€¦"
     self.status_sub = "Conectando con GitHub (" .. tostring(self.repo or "") .. ")"
     self.release = nil
     self.hits = {}
@@ -252,14 +252,14 @@ function PSPUpdateWizardView:runCheck()
     if not repo or repo == "" or not repo:find("/") then
         self.state = "error"
         self.status_title = "Repositorio GitHub no configurado"
-        self.status_sub = "Configura tu repositorio (usuario/repo) en Ajustes › Actualización del sistema."
+        self.status_sub = "Configura tu repositorio (usuario/repo) en Ajustes â€º ActualizaciÃ³n del sistema."
         self:repaintNow()
         return
     end
 
     self.state = "checking"
     self.progress = 0.25
-    self.status_title = "Comprobando versión más reciente…"
+    self.status_title = "Comprobando versiÃ³n mÃ¡s recienteâ€¦"
     self.status_sub = "github.com/" .. repo
     self:repaintNow()
 
@@ -268,8 +268,8 @@ function PSPUpdateWizardView:runCheck()
 
     if not rel then
         self.state = "error"
-        self.status_title = "No se pudo comprobar la actualización"
-        self.status_sub = tostring(err or "Verifica tu conexión Wi-Fi y el nombre del repositorio.")
+        self.status_title = "No se pudo comprobar la actualizaciÃ³n"
+        self.status_sub = tostring(err or "Verifica tu conexiÃ³n Wi-Fi y el nombre del repositorio.")
         self:repaintNow()
         return
     end
@@ -277,12 +277,12 @@ function PSPUpdateWizardView:runCheck()
     self.release = rel
     if EXMBUpdater.isNewerVersion(rel.version, EXMBUpdater.VERSION) then
         self.state = "available"
-        self.status_title = "Nueva actualización disponible"
-        self.status_sub = string.format("Versión actual: v%s   ›   Nueva versión: v%s", EXMBUpdater.VERSION, rel.version)
+        self.status_title = "Nueva actualizaciÃ³n disponible"
+        self.status_sub = string.format("VersiÃ³n actual: v%s   â€º   Nueva versiÃ³n: v%s", EXMBUpdater.VERSION, rel.version)
     else
         self.state = "uptodate"
-        self.status_title = "El sistema ya está actualizado"
-        self.status_sub = string.format("Versión instalada: v%s (última en GitHub: v%s)", EXMBUpdater.VERSION, rel.version)
+        self.status_title = "El sistema ya estÃ¡ actualizado"
+        self.status_sub = string.format("VersiÃ³n instalada: v%s (Ãºltima en GitHub: v%s)", EXMBUpdater.VERSION, rel.version)
     end
     self:repaintNow()
 end
@@ -298,8 +298,8 @@ function PSPUpdateWizardView:runDownloadAndInstall()
     -- Fase 1: Descarga con progreso real en pantalla PSP
     self.state = "downloading"
     self.progress = 0.05
-    self.status_title = "Descargando actualización v" .. tostring(self.release.version) .. "…"
-    self.status_sub = "No apagues ni suspendas tu dispositivo durante la actualización."
+    self.status_title = "Descargando actualizaciÃ³n v" .. tostring(self.release.version) .. "â€¦"
+    self.status_sub = "No apagues ni suspendas tu dispositivo durante la actualizaciÃ³n."
     self:repaintNow()
 
     local expected = tonumber(self.release.expected_size) or 0
@@ -324,7 +324,7 @@ function PSPUpdateWizardView:runDownloadAndInstall()
                         else
                             self.progress = math.min(0.70, self.progress + 0.05)
                         end
-                        self.status_sub = string.format("Descargados %.0f KB… No apagues el dispositivo.", downloaded / 1024)
+                        self.status_sub = string.format("Descargados %.0f KBâ€¦ No apagues el dispositivo.", downloaded / 1024)
                         self:repaintNow()
                     end
                     return 1
@@ -348,30 +348,30 @@ function PSPUpdateWizardView:runDownloadAndInstall()
     if not ok_dl or not util.fileExists(zip_path) then
         os.remove(zip_path)
         self.state = "error"
-        self.status_title = "Error al descargar la actualización"
-        self.status_sub = tostring(dl_err or "La descarga se interrumpió.")
+        self.status_title = "Error al descargar la actualizaciÃ³n"
+        self.status_sub = tostring(dl_err or "La descarga se interrumpiÃ³.")
         self:repaintNow()
         return
     end
 
-    -- Fase 2: Instalación con libarchive FFI (extracción segura dentro de kspos.koplugin)
+    -- Fase 2: InstalaciÃ³n con libarchive FFI (extracciÃ³n segura dentro de kspos.koplugin)
     self.state = "installing"
     self.progress = 0.76
-    self.status_title = "Instalando actualización v" .. tostring(self.release.version) .. "…"
-    self.status_sub = "Extrayendo archivos en kspos.koplugin…"
+    self.status_title = "Instalando actualizaciÃ³n v" .. tostring(self.release.version) .. "â€¦"
+    self.status_sub = "Extrayendo archivos en kspos.kopluginâ€¦"
     self:repaintNow()
 
     local arc = Archiver.Reader:new()
     if not arc:open(zip_path) then
         os.remove(zip_path)
         self.state = "error"
-        self.status_title = "Paquete de actualización inválido"
+        self.status_title = "Paquete de actualizaciÃ³n invÃ¡lido"
         self.status_sub = "No se pudo abrir el archivo .zip descargado."
         self:repaintNow()
         return
     end
 
-    -- Recolectar entradas válidas y detectar prefijo (raíz del repo, kspos.koplugin/ o exmb.koplugin/)
+    -- Recolectar entradas vÃ¡lidas y detectar prefijo (raÃ­z del repo, kspos.koplugin/ o exmb.koplugin/)
     local entries = {}
     local plugin_subdir_pattern = nil
     for entry in arc:iterate() do
@@ -395,7 +395,7 @@ function PSPUpdateWizardView:runDownloadAndInstall()
         if plugin_subdir_pattern then
             rel_path = item.path:match(plugin_subdir_pattern)
         else
-            -- Quitar el primer directorio contenedor que añade GitHub zipball (repo-tag/...)
+            -- Quitar el primer directorio contenedor que aÃ±ade GitHub zipball (repo-tag/...)
             local stripped = item.path:match("^[^/]+/(.+)$") or item.path
             if stripped:match("%.lua$") or stripped:match("^assets/") or stripped == "README.md" then
                 rel_path = stripped
@@ -415,7 +415,7 @@ function PSPUpdateWizardView:runDownloadAndInstall()
         if cur_pct - last_pct >= 6 or i == total_files then
             last_pct = cur_pct
             self.progress = cur_pct / 100
-            self.status_sub = string.format("Instalando archivos (%d / %d)…", i, total_files)
+            self.status_sub = string.format("Instalando archivos (%d / %d)â€¦", i, total_files)
             self:repaintNow()
         end
     end
@@ -433,7 +433,7 @@ function PSPUpdateWizardView:runDownloadAndInstall()
 
     self.state = "done"
     self.progress = 1.0
-    self.status_title = "Actualización completada (v" .. tostring(self.release.version) .. ")"
+    self.status_title = "ActualizaciÃ³n completada (v" .. tostring(self.release.version) .. ")"
     self.status_sub = string.format("Se instalaron %d archivos correctamente. Reinicia KOReader para aplicar.", extracted)
     self:repaintNow()
 end
@@ -445,9 +445,9 @@ function PSPUpdateWizardView:paintTo(bb, x, y)
     local f = self.theme:getFonts(w, h)
     self.hits = {}
 
-    -- Fondo onda PSP + Franja superior translúcida oficial (Ref captura 12!)
+    -- Fondo onda PSP + Franja superior translÃºcida oficial (Ref captura 12!)
     self.theme:paintWave(bb, x, y, w, h)
-    self.theme:paintTopStrip(bb, x, y, w, "Actualización del sistema", "v" .. EXMBUpdater.VERSION)
+    self.theme:paintTopStrip(bb, x, y, w, "ActualizaciÃ³n del sistema", "v" .. EXMBUpdater.VERSION)
 
     -- Icono superior centrado (Red / Engranaje prerenderizado)
     local cx = x + math.floor(w / 2)
@@ -455,12 +455,12 @@ function PSPUpdateWizardView:paintTo(bb, x, y)
     local ic_name = (self.state == "installing" or self.state == "done") and "sub_setting" or "cat_network"
     self.theme:paintIcon(bb, cx, ic_y, s(78), ic_name, true)
 
-    -- Título centrado
+    -- TÃ­tulo centrado
     local ty = y + math.floor(h * 0.37)
     local tw = RenderText:sizeUtf8Text(0, w - s(64), f.title, self.status_title, true).x
     self.theme:paintText(bb, x + math.floor((w - tw) / 2), ty, f.title, self.status_title, c.fg, w - s(64), c.shadow)
 
-    -- Subtítulo / detalle
+    -- SubtÃ­tulo / detalle
     local sub_lines = wrapLines(self.status_sub, f.sub, w - s(88), 3)
     local sy = ty + s(38)
     for i, ln in ipairs(sub_lines) do
@@ -468,7 +468,7 @@ function PSPUpdateWizardView:paintTo(bb, x, y)
         self.theme:paintText(bb, x + math.floor((w - lw) / 2), sy + (i - 1) * s(24), f.sub, ln, c.sub, w - s(64), c.shadow)
     end
 
-    -- Contenido específico por fase
+    -- Contenido especÃ­fico por fase
     if self.state == "checking" or self.state == "downloading" or self.state == "installing" then
         local bar_w = math.floor(w * 0.68)
         local bar_x = x + math.floor((w - bar_w) / 2)
@@ -478,7 +478,7 @@ function PSPUpdateWizardView:paintTo(bb, x, y)
         local pct_str = string.format("%d%%", math.floor(self.progress * 100 + 0.5))
         local pw = RenderText:sizeUtf8Text(0, w, f.cat, pct_str, true).x
         self.theme:paintText(bb, x + math.floor((w - pw) / 2), bar_y + s(34), f.cat, pct_str, c.fg, nil, c.shadow)
-        self.theme:paintBottomLegend(bb, x, y, w, h, "Por favor, espera…")
+        self.theme:paintBottomLegend(bb, x, y, w, h, "Por favor, esperaâ€¦")
 
     elseif self.state == "available" then
         -- Extracto de notas del Release si existen
@@ -494,7 +494,7 @@ function PSPUpdateWizardView:paintTo(bb, x, y)
         end
 
         -- Opciones centradas sin cajas con subrayado blanco PSP (Ref captura 12 exacto!)
-        local o1 = "Descargar e instalar actualización"
+        local o1 = "Descargar e instalar actualizaciÃ³n"
         local w1 = RenderText:sizeUtf8Text(0, w, f.item, o1, true).x
         local x1 = x + math.floor((w - w1) / 2)
         self.theme:paintText(bb, x1, opt_y, f.item, o1, c.fg, w - s(64), c.shadow)
@@ -513,7 +513,7 @@ function PSPUpdateWizardView:paintTo(bb, x, y)
             cb = function() UIManager:close(self) end,
         })
 
-        self.theme:paintBottomLegend(bb, x, y, w, h, "✕ Iniciar actualización     ○ Cancelar")
+        self.theme:paintBottomLegend(bb, x, y, w, h, "âœ• Iniciar actualizaciÃ³n     â—‹ Cancelar")
 
     elseif self.state == "done" then
         local opt_y = y + math.floor(h * 0.56)
@@ -532,7 +532,7 @@ function PSPUpdateWizardView:paintTo(bb, x, y)
             end,
         })
 
-        local o2 = "Más tarde"
+        local o2 = "MÃ¡s tarde"
         local o2y = opt_y + s(58)
         local w2 = RenderText:sizeUtf8Text(0, w, f.item, o2, true).x
         self.theme:paintText(bb, x + math.floor((w - w2) / 2), o2y, f.item, o2, c.dim, w - s(64), c.shadow)
@@ -541,7 +541,7 @@ function PSPUpdateWizardView:paintTo(bb, x, y)
             cb = function() UIManager:close(self) end,
         })
 
-        self.theme:paintBottomLegend(bb, x, y, w, h, "✕ Reiniciar     ○ Más tarde")
+        self.theme:paintBottomLegend(bb, x, y, w, h, "âœ• Reiniciar     â—‹ MÃ¡s tarde")
 
     else
         -- uptodate o error
@@ -555,7 +555,7 @@ function PSPUpdateWizardView:paintTo(bb, x, y)
             x1 = x, y1 = opt_y - s(32), x2 = x + w, y2 = y + h,
             cb = function() UIManager:close(self) end,
         })
-        self.theme:paintBottomLegend(bb, x, y, w, h, "✕ Aceptar")
+        self.theme:paintBottomLegend(bb, x, y, w, h, "âœ• Aceptar")
     end
 end
 
@@ -579,7 +579,7 @@ function PSPUpdateWizardView:onSwipe(arg, ges)
 end
 
 ------------------------------------------------------------------------
--- Puntos de entrada públicos: Configurar Repo + Lanzar Asistente PSP
+-- Puntos de entrada pÃºblicos: Configurar Repo + Lanzar Asistente PSP
 ------------------------------------------------------------------------
 function EXMBUpdater.promptConfigureRepo(on_saved)
     local dlg

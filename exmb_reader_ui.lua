@@ -827,11 +827,13 @@ function PSPReaderTopMenu:paintTo(bb, x, y)
         })
     end
 
-    -- 5. Barra inferior del menú superior (Paginación ▲/▼ + Menú nativo + Cerrar)
+    -- 5. Barra inferior del menú superior (Paginación ▲/▼ + Cerrar libro + Menú nativo)
     local fy = self.panel_bottom - s(14)
+    local pg_end_x = x + pad_x
     if #entries > vis_n then
         local pg_str = string.format("▲  %d–%d / %d  ▼", self.page_offset + 1, math.min(#entries, self.page_offset + vis_n), #entries)
         self.theme:paintText(bb, x + pad_x, fy, f.small, pg_str, c.fg, nil, c.shadow)
+        pg_end_x = x + pad_x + RenderText:sizeUtf8Text(0, w, f.small, pg_str, true).x
         table.insert(self.hits, {
             x1 = x, y1 = self.panel_bottom - footer_h, x2 = x + s(110), y2 = self.panel_bottom,
             cb = function()
@@ -852,9 +854,33 @@ function PSPReaderTopMenu:paintTo(bb, x, y)
         })
     end
 
+    local nat_start_x = x + w - pad_x
+    local nl = "Menú nativo KOReader ›"
+    local nw = 0
     if self.onOpenNative then
-        local nl = "Menú nativo KOReader ›"
-        local nw = RenderText:sizeUtf8Text(0, w, f.small, nl, true).x
+        nw = RenderText:sizeUtf8Text(0, w, f.small, nl, true).x
+        nat_start_x = x + w - pad_x - nw
+    end
+
+    -- Botón "✕ Cerrar libro": cierra el documento y vuelve al inicio de KSP OS (sin salir de KOReader)
+    if self.onGoHome then
+        local cl = "✕ Cerrar libro"
+        local cw = RenderText:sizeUtf8Text(0, w, f.small, cl, true).x
+        local gap_l, gap_r = pg_end_x + s(12), nat_start_x - s(12)
+        local cx0 = math.floor((x + w - cw) / 2)
+        if cx0 < gap_l then cx0 = gap_l end
+        if cx0 + cw > gap_r then cx0 = math.max(gap_l, gap_r - cw) end
+        self.theme:paintText(bb, cx0, fy, f.small, cl, c.fg, math.max(s(40), gap_r - cx0), c.shadow)
+        table.insert(self.hits, 1, {
+            x1 = cx0 - s(14), y1 = self.panel_bottom - footer_h, x2 = cx0 + cw + s(14), y2 = self.panel_bottom,
+            cb = function()
+                UIManager:close(self)
+                self.onGoHome()
+            end,
+        })
+    end
+
+    if self.onOpenNative then
         self.theme:paintText(bb, x + w - pad_x - nw, fy, f.small, nl, c.sub, nil, c.shadow)
         table.insert(self.hits, {
             x1 = x + w - pad_x - nw - s(20), y1 = self.panel_bottom - footer_h, x2 = x + w, y2 = self.panel_bottom,

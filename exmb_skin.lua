@@ -509,8 +509,59 @@ function EXMBSkin.getSleepScreenFile()
     return nil
 end
 
+------------------------------------------------------------------------
+-- Volver del libro al inicio de KSP OS SIN cerrar KOReader
+-- (ReaderUI:onClose() a secas deja la pila de ventanas vacía y KOReader se cierra;
+--  hay que reabrir el FileManager igual que el botón nativo de KOReader)
+------------------------------------------------------------------------
+local kspos_home_requested = false
+local orig_uimanager_quit = nil
+
+function EXMBSkin.consumeHomeRequest()
+    local r = kspos_home_requested
+    kspos_home_requested = false
+    return r
+end
+
+function EXMBSkin.goHomeFromReader(ui)
+    kspos_home_requested = true
+    if G_reader_settings then
+        G_reader_settings:saveSetting("kspos_shell_active", true)
+    end
+    UIManager:nextTick(function()
+        if not ui then return end
+        local file = ui.document and ui.document.file
+        if ui.menu and ui.menu.menu_container then
+            pcall(UIManager.close, UIManager, ui.menu.menu_container)
+            ui.menu.menu_container = nil
+        end
+        pcall(ui.handleEvent, ui, Event:new("CloseConfigMenu"))
+        if ui.onClose then ui:onClose() end
+        local ok_fm = false
+        if type(ui.showFileManager) == "function" then
+            ok_fm = pcall(ui.showFileManager, ui, file)
+        end
+        if not ok_fm then
+            local ok_req, FileManager = pcall(require, "apps/filemanager/filemanager")
+            if ok_req and FileManager and FileManager.showFiles then
+                local dir = file and file:match("(.*)/") or nil
+                pcall(FileManager.showFiles, FileManager, dir, file)
+            end
+        end
+    end)
+end
+
 function EXMBSkin.install(plugin_path)
     skin_plugin_path = plugin_path
+
+    -- Restaurar la barra de estado de Kindle (si la ocultamos nosotros) al cerrar KOReader
+    if not orig_uimanager_quit and type(UIManager.quit) == "function" then
+        orig_uimanager_quit = UIManager.quit
+        UIManager.quit = function(...)
+            pcall(EXMBTheme.restoreKindleStatusBar)
+            return orig_uimanager_quit(...)
+        end
+    end
 
     -- A. Hook reversible para Notification (barra superior translúcida PSP)
     if not orig_notif_paintTo and type(Notification.paintTo) == "function" then
@@ -927,11 +978,10 @@ function EXMBSkin.install(plugin_path)
                         orig_reader_menu_show(self, tab_index, false)
                     end,
                     onGoHome = function()
-                        if self.ui and self.ui.onClose then
-                            self.ui:onClose()
-                        end
+                        EXMBSkin.goHomeFromReader(self.ui)
                     end,
                 }
+                EXMBTheme.hideKindleStatusBar()
                 self.menu_container = menu
                 UIManager:show(menu)
             end)

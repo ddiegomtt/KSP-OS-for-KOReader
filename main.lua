@@ -59,6 +59,10 @@ function EXMB:init()
     if kspos_shell_active == nil then
         kspos_shell_active = G_reader_settings:isTrue(EXMB_AUTOSTART_KEY)
     end
+    -- Venimos de "‹ KSP OS" / "Cerrar libro" en el lector: abrir directo el inicio de KSP OS
+    if EXMBSkin.consumeHomeRequest() then
+        kspos_shell_active = true
+    end
 
     -- Cada vez que KOReader vuelve al inicio / FileManager (ej. al cerrar un libro o pulsar Inicio),
     -- reabrir KSP OS automáticamente mientras el usuario no haya pulsado explícitamente "○ Salir"
@@ -293,8 +297,8 @@ function EXMB:showReaderPanel()
         theme_id = EXMBTheme.getSavedTheme(),
         onOpenHome = function()
             kspos_shell_active = true
-            if self.ui and self.ui.document and self.ui.onClose then
-                self.ui:onClose()
+            if self.ui and self.ui.document then
+                EXMBSkin.goHomeFromReader(self.ui)
             else
                 self:showXMB()
             end
@@ -308,6 +312,7 @@ function EXMB:showXMB()
     G_reader_settings:saveSetting("kspos_shell_active", true)
     G_reader_settings:saveSetting("kshos_shell_active", false)
     EXMBSkin.syncKOReaderSleepSetting()
+    EXMBTheme.hideKindleStatusBar()
     local view
     view = XMBView:new{
         plugin_path = self.path,
