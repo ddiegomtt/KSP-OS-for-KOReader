@@ -224,6 +224,9 @@ end
 function EXMB:showXMB()
     if self.active_view then return end
     kspos_shell_active = true
+    G_reader_settings:saveSetting("kspos_shell_active", true)
+    G_reader_settings:saveSetting("kshos_shell_active", false)
+    EXMBSkin.syncKOReaderSleepSetting()
     local view
     view = XMBView:new{
         plugin_path = self.path,
@@ -239,6 +242,7 @@ function EXMB:showXMB()
         onCloseXMB = function()
             last_cat_index = view.cat_index or last_cat_index
             kspos_shell_active = false -- El usuario salió explícitamente a KOReader nativo
+            G_reader_settings:saveSetting("kspos_shell_active", false)
             self.active_view = nil
             UIManager:close(view)
         end,

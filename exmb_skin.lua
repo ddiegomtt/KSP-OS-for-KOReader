@@ -303,8 +303,16 @@ local orig_reader_config_show = nil
 local skin_theme = nil
 local skin_plugin_path = nil
 
+function EXMBSkin.isMyShellDominant()
+    if not G_reader_settings then return true end
+    if G_reader_settings:isTrue("kspos_shell_active") then return true end
+    if G_reader_settings:isTrue("kshos_shell_active") then return false end
+    return true
+end
+
 function EXMBSkin.isNotificationSkinEnabled()
     if not G_reader_settings then return true end
+    if not EXMBSkin.isMyShellDominant() then return false end
     local v = G_reader_settings:readSetting(EXMBSkin.SKIN_NOTIF_KEY)
     if v == nil then return true end
     return v == true
@@ -312,6 +320,7 @@ end
 
 function EXMBSkin.isScreensaverEnabled()
     if not G_reader_settings then return true end
+    if not EXMBSkin.isMyShellDominant() then return false end
     local v = G_reader_settings:readSetting(EXMBSkin.SKIN_SLEEP_KEY)
     if v == nil then return true end
     return v == true
@@ -319,9 +328,20 @@ end
 
 function EXMBSkin.isReaderSkinEnabled()
     if not G_reader_settings then return true end
+    if not EXMBSkin.isMyShellDominant() then return false end
     local v = G_reader_settings:readSetting(EXMBSkin.SKIN_READER_KEY)
     if v == nil then return true end
     return v == true
+end
+
+function EXMBSkin.syncKOReaderSleepSetting()
+    if not EXMBSkin.isScreensaverEnabled() then return end
+    local img = EXMBSkin.getSleepScreenFile()
+    if img then
+        G_reader_settings:saveSetting("screensaver_type", "document_cover")
+        G_reader_settings:saveSetting("screensaver_document_cover", img)
+        G_reader_settings:makeFalse("screensaver_show_message")
+    end
 end
 
 function EXMBSkin.getSleepScreenFile()
@@ -375,6 +395,7 @@ function EXMBSkin.install(plugin_path)
                     self.screensaver_type = "random_image"
                     self.image_file = img
                     self.image = nil
+                    self.show_message = false
                     self.screensaver_background = (EXMBTheme.getSavedTheme() == "paper") and "white" or "black"
                 end
             end
