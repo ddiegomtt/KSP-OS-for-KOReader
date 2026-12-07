@@ -22,7 +22,7 @@ if not ok_nm then NetworkMgr = nil end
 local EXMBTheme = require("exmb_theme")
 
 local EXMBUpdater = {}
-EXMBUpdater.VERSION = "1.0.1"
+EXMBUpdater.VERSION = "1.0.2"
 EXMBUpdater.REPO_KEY = "exmb_github_repo"
 EXMBUpdater.DEFAULT_REPO = "ddiegomtt/KSP-OS-for-KOReader"
 

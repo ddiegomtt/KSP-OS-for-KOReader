@@ -494,7 +494,7 @@ function EXMBTheme:paintText(bb, x, y, face, text, color, max_w, with_shadow)
     RenderText:renderUtf8Text(bb, x, y, face, text, true, false, color, max_w)
 end
 
-function EXMBTheme:paintBattery(bb, bx, by, batt)
+function EXMBTheme:paintBattery(bb, bx, by, batt, is_charging)
     local s = function(px) return Screen:scaleBySize(px) end
     local c = self:getColors()
     local bw = s(34)
@@ -525,6 +525,16 @@ function EXMBTheme:paintBattery(bb, bx, by, batt)
         local rx = bx + bw - pad - bar_w - i * (bar_w + gap)
         bb:paintRect(rx, by + pad, bar_w, inner_h, c.fg)
     end
+
+    -- Rayo prerenderizado junto al borne izquierdo cuando el Kindle está cargando
+    if is_charging then
+        local bsz = s(18)
+        local bfname = self:isPaper() and "bolt_paper.png" or "bolt_psp.png"
+        local bimg = self:_getImage(self.assets_dir .. "/ui/" .. bfname, bsz, bsz, true, true, nil)
+        if bimg then
+            pcall(bimg.paintTo, bimg, bb, bx - s(4) - bsz, by + math.floor((bh - bsz) / 2))
+        end
+    end
 end
 
 function EXMBTheme:paintStatusClock(bb, x, y, w, container_h, custom_y)
@@ -532,27 +542,35 @@ function EXMBTheme:paintStatusClock(bb, x, y, w, container_h, custom_y)
     local c = self:getColors()
     local f = self:getFonts(w, Screen:getHeight())
     local batt = 100
+    local is_charging = false
     if Device:hasBattery() then
         local powerd = Device:getPowerDevice()
-        if powerd and powerd.getCapacity then
-            local ok, v = pcall(powerd.getCapacity, powerd)
-            if ok and v then batt = v end
+        if powerd then
+            if powerd.getCapacity then
+                local ok, v = pcall(powerd.getCapacity, powerd)
+                if ok and v then batt = v end
+            end
+            if powerd.isCharging then
+                local ok_c, chg = pcall(powerd.isCharging, powerd)
+                if ok_c and chg then is_charging = true end
+            end
         end
     end
 
     local status_str = os.date("%d/%m %H:%M")
     local stat_w = RenderText:sizeUtf8Text(0, w, f.stat, status_str, true).x
     local batt_w = s(38)
+    local bolt_extra = is_charging and s(20) or 0
     local margin_r = math.floor(w * 0.022)
     local stat_y = custom_y
         or (container_h and (y + math.floor(container_h * 0.68)))
         or (y + math.max(s(32), math.floor(Screen:getHeight() * 0.06)))
 
-    self:paintText(bb, x + w - stat_w - batt_w - margin_r - s(8), stat_y, f.stat, status_str, c.fg, nil, c.shadow)
-    self:paintBattery(bb, x + w - batt_w - margin_r + s(4), stat_y - s(16), batt)
+    self:paintText(bb, x + w - stat_w - batt_w - bolt_extra - margin_r - s(8), stat_y, f.stat, status_str, c.fg, nil, c.shadow)
+    self:paintBattery(bb, x + w - batt_w - margin_r + s(4), stat_y - s(16), batt, is_charging)
 
     return {
-        x1 = x + w - math.max(stat_w + batt_w + s(32), s(185)) - margin_r,
+        x1 = x + w - math.max(stat_w + batt_w + bolt_extra + s(32), s(185)) - margin_r,
         y1 = y,
         x2 = x + w,
         y2 = stat_y + s(20),

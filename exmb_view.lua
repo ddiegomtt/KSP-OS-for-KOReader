@@ -94,6 +94,16 @@ function XMBView:onScreenResize()
     return true
 end
 
+function XMBView:onCharging()
+    UIManager:setDirty(self, "ui")
+    return false
+end
+
+function XMBView:onNotCharging()
+    UIManager:setDirty(self, "ui")
+    return false
+end
+
 function XMBView:onCloseWidget()
     if self.theme then
         self.theme:free()
