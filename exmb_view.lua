@@ -10,6 +10,7 @@ local RenderText = require("ui/rendertext")
 local Screen = Device.screen
 local UIManager = require("ui/uimanager")
 local lfs = require("libs/libkoreader-lfs")
+local ffiUtil = require("ffi/util")
 local util = require("util")
 
 local ok_rc, ReadCollection = pcall(require, "readcollection")
@@ -304,6 +305,7 @@ function XMBView:scanFolder(dir_path, extensions, include_back)
                     title = name,
                     sub = "Carpeta",
                     icon = "sub_folder",
+                    dirpath = full,
                     action = function()
                         local loader = function()
                             return self:scanFolder(full, extensions, true)
@@ -313,12 +315,18 @@ function XMBView:scanFolder(dir_path, extensions, include_back)
                 })
             elseif mode == "file" then
                 local ext = name:match("%.([^%.]+)$")
-                if ext and extensions[ext:lower()] then
+                local ext_low = ext and ext:lower() or ""
+                if not extensions or (ext and extensions[ext_low]) then
+                    local is_readable = ALL_EXTS[ext_low] and true or false
+                    local sz = lfs.attributes(full, "size") or 0
+                    local sz_str = (sz >= 1048576) and string.format("%.1f MB", sz / 1048576)
+                        or string.format("%d KB", math.max(1, math.floor(sz / 1024)))
                     table.insert(files, {
-                        title = name:gsub("%.[^%.]+$", ""),
-                        sub = self:readProgressText(full),
-                        icon = "sub_book",
-                        filepath = full,
+                        title = is_readable and name:gsub("%.[^%.]+$", "") or name,
+                        sub = is_readable and self:readProgressText(full) or ((ext_low ~= "" and (ext_low:upper() .. "  ·  ") or "") .. sz_str),
+                        icon = is_readable and "sub_book" or "sub_folder",
+                        filepath = is_readable and full or nil,
+                        any_filepath = full,
                     })
                 end
             end
@@ -753,10 +761,53 @@ function XMBView:buildUnifiedLibraryItems()
     return items
 end
 
+function XMBView:confirmAndDeletePath(target_path, display_name, is_dir)
+    if not target_path or target_path == "" then return end
+    local kind = is_dir and "la carpeta y todo su contenido" or "este archivo"
+    UIManager:show(Dialogs.PSPConfirmDialog:new{
+        plugin_path = self.plugin_path,
+        theme_id = self.theme.theme,
+        header = is_dir and "Eliminar carpeta" or "Eliminar archivo",
+        message = string.format("¿Deseas eliminar %s «%s» de forma permanente?", kind, tostring(display_name or target_path)),
+        ok_text = "Sí, eliminar",
+        cancel_text = "No, cancelar",
+        onConfirm = function()
+            if is_dir then
+                pcall(ffiUtil.purgeDir, target_path)
+            else
+                pcall(os.remove, target_path)
+                -- Eliminar también sidecar .sdr de KOReader y entrada del historial si existen
+                local ok_sd, sdr = pcall(DocSettings.getSidecarDir, DocSettings, target_path)
+                if ok_sd and sdr and lfs.attributes(sdr, "mode") == "directory" then
+                    pcall(ffiUtil.purgeDir, sdr)
+                end
+                if ReadHistory and ReadHistory.removeItemByPath then
+                    pcall(ReadHistory.removeItemByPath, ReadHistory, target_path)
+                end
+                self.theme:invalidateCoverCache(target_path)
+            end
+            self:refreshAfterMutation()
+        end,
+    })
+end
+
+function XMBView:refreshAfterMutation()
+    local saved_cat = self.cat_index
+    self:buildCategories()
+    self.cat_index = math.max(1, math.min(saved_cat, #self.categories))
+    self:refreshCurrentDrill()
+    local items = self:getActiveItems()
+    if self.item_index > #items then
+        self.item_index = math.max(1, #items)
+    end
+    UIManager:setDirty(self, "full")
+end
+
 function XMBView:buildCategories()
     local home_dir = G_reader_settings:readSetting("home_dir") or "/mnt/us/documents"
     self.books_dir = firstExistingDir({ "/mnt/us/Books", home_dir .. "/Books", home_dir, "/mnt/us/documents" })
     self.manga_dir = firstExistingDir({ "/mnt/us/Mangas", "/mnt/us/Manga", home_dir .. "/Mangas", home_dir .. "/Manga", home_dir })
+    self.files_dir = firstExistingDir({ "/mnt/us", home_dir })
 
     self.categories = {
         { id = "settings",    label = "Ajustes",     icon = "cat_settings",    items = self:buildSettingsItems(),          refresh_fn = function() return self:buildSettingsItems() end },
@@ -764,6 +815,7 @@ function XMBView:buildCategories()
         { id = "library",     label = "Biblioteca",  icon = "cat_library",     items = self:buildUnifiedLibraryItems(),    refresh_fn = function() return self:buildUnifiedLibraryItems() end },
         { id = "books",       label = "Libros",      icon = "cat_books",       items = self:scanFolder(self.books_dir, BOOK_EXTS, false), refresh_fn = function() return self:scanFolder(self.books_dir, BOOK_EXTS, false) end },
         { id = "manga",       label = "Manga",       icon = "cat_manga",       items = self:buildMangaItems(self.manga_dir), refresh_fn = function() return self:buildMangaItems(self.manga_dir) end },
+        { id = "files",       label = "Archivos",    icon = "sub_folder",      items = self:scanFolder(self.files_dir, nil, false), refresh_fn = function() return self:scanFolder(self.files_dir, nil, false) end },
         { id = "collections", label = "Colecciones", icon = "cat_collections", items = self:getCollections(),              refresh_fn = function() return self:getCollections() end },
         { id = "network",     label = "Red",         icon = "cat_network",     items = self:buildNetworkItems(),           refresh_fn = function() return self:buildNetworkItems() end },
     }
@@ -855,7 +907,7 @@ function XMBView:buildQuickItems()
     local night_on = G_reader_settings:isTrue("night_mode")
     local q = {}
 
-    -- Si el ítem activo es un libro/manga, poner Abrir + Información arriba (exacto como captura 04!)
+    -- Si el ítem activo es un libro/manga/archivo/carpeta, mostrar acciones de archivo arriba (Ref captura 04!)
     if cur_item and cur_item.filepath then
         table.insert(q, {
             title = "Abrir",
@@ -878,7 +930,36 @@ function XMBView:buildQuickItems()
                     onRead = function(fp)
                         if self.onOpenBook then self.onOpenBook(fp) end
                     end,
+                    onDelete = function(fp, ttl)
+                        self:confirmAndDeletePath(fp, ttl, false)
+                    end,
                 })
+            end,
+        })
+        table.insert(q, {
+            title = "Eliminar archivo",
+            sub = "Borra el libro y su .sdr",
+            action = function()
+                self.quick_open = false
+                self:confirmAndDeletePath(cur_item.filepath, cur_item.title, false)
+            end,
+        })
+    elseif cur_item and cur_item.any_filepath then
+        table.insert(q, {
+            title = "Eliminar archivo",
+            sub = cur_item.title,
+            action = function()
+                self.quick_open = false
+                self:confirmAndDeletePath(cur_item.any_filepath, cur_item.title, false)
+            end,
+        })
+    elseif cur_item and cur_item.dirpath then
+        table.insert(q, {
+            title = "Eliminar carpeta",
+            sub = cur_item.title,
+            action = function()
+                self.quick_open = false
+                self:confirmAndDeletePath(cur_item.dirpath, cur_item.title, true)
             end,
         })
     end
@@ -1121,9 +1202,9 @@ function XMBView:paintTo(bb, x, y)
     -- 1. Onda PSP 8-bit prerenderizada (classic / silver / paper)
     self.theme:paintWave(bb, x, y, w, h)
 
-    -- 2. Logo KSP OS arriba a la derecha + reloj y batería PSP [|||] justo debajo
-    local logo_bot = self.theme:paintKSPLogoTopRight(bb, x, y, w)
-    self.hit_status_bar = self.theme:paintStatusClock(bb, x, y, w, nil, logo_bot + s(26))
+    -- 2. Logo KSP OS arriba a la IZQUIERDA + reloj y batería PSP [|||] arriba a la DERECHA
+    self.theme:paintKSPLogoTopLeft(bb, x, y, w)
+    self.hit_status_bar = self.theme:paintStatusClock(bb, x, y, w, nil, y + s(40))
 
     -- 3. Eje Horizontal X (si el panel derecho está abierto, compactamos suavemente a la izquierda como en captura 05)
     local focal_x   = math.floor(w * (self.quick_open and 0.14 or (is_l and 0.225 or 0.24)))

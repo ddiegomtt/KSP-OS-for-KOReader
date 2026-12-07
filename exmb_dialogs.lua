@@ -66,6 +66,7 @@ local PSPBookInfoView = InputContainer:extend{
     theme_id = nil,
     onRead = nil,
     onOptions = nil,
+    onDelete = nil,
     covers_fullscreen = true,
 }
 
@@ -138,14 +139,14 @@ function PSPBookInfoView:loadMetadataAndCover()
                 local ok_c, cover_bb = pcall(doc.getCoverPageImage, doc)
                 if ok_c and cover_bb then
                     local s = function(px) return Screen:scaleBySize(px) end
-                    local cw = s(176)
-                    local ch = math.floor(cw * 1.44)
+                    local max_cw = s(176)
+                    local max_ch = s(260)
                     self.cover_widget = ImageWidget:new{
                         image = cover_bb,
                         image_disposable = true,
                         file_do_cache = false,
-                        width = cw,
-                        height = ch,
+                        width = max_cw,
+                        height = max_ch,
                         scale_factor = 0,
                     }
                 end
@@ -184,24 +185,32 @@ function PSPBookInfoView:paintTo(bb, x, y)
     local top_h = self.theme:paintTopStrip(bb, x, y, w, "Información del libro", nil)
 
     local pad = s(26)
-    local cw = s(is_l and 154 or 172)
-    local ch = math.floor(cw * 1.44)
+    local max_cw = s(is_l and 154 or 176)
+    local max_ch = s(is_l and 224 or 260)
     local cx = x + pad
     local cy = y + top_h + s(28)
 
-    -- Sombra Gaussiana prerenderizada detrás de la portada
-    self.theme:paintCoverShadow(bb, cx, cy, cw, ch)
+    -- Adaptar sombra y borde blanco EXACTAMENTE al tamaño real renderizado de la portada!
+    local real_w, real_h = max_cw, math.floor(max_cw * 1.44)
     if self.cover_widget then
-        pcall(self.cover_widget.paintTo, self.cover_widget, bb, cx, cy)
-        bb:paintBorder(cx, cy, cw, ch, math.max(2, s(1.5)), c.fg, 0)
-    else
-        bb:paintRect(cx, cy, cw, ch, self.theme:isPaper() and Blitbuffer.COLOR_GRAY_D or Blitbuffer.COLOR_GRAY_3)
-        bb:paintBorder(cx, cy, cw, ch, math.max(2, s(1.5)), c.fg, 0)
-        self.theme:paintIcon(bb, cx + math.floor(cw / 2), cy + math.floor(ch / 2), s(64), "sub_book", true)
+        local ok_sz, sz = pcall(self.cover_widget.getSize, self.cover_widget)
+        if ok_sz and sz and sz.w > 0 and sz.h > 0 then
+            real_w, real_h = sz.w, sz.h
+        end
     end
 
+    self.theme:paintCoverShadow(bb, cx, cy, real_w, real_h)
+    if self.cover_widget then
+        pcall(self.cover_widget.paintTo, self.cover_widget, bb, cx, cy)
+    else
+        bb:paintRect(cx, cy, real_w, real_h, self.theme:isPaper() and Blitbuffer.COLOR_GRAY_D or Blitbuffer.COLOR_GRAY_3)
+        self.theme:paintIcon(bb, cx + math.floor(real_w / 2), cy + math.floor(real_h / 2), s(64), "sub_book", true)
+    end
+    -- Borde blanco ceñido exactamente a las dimensiones reales (real_w × real_h) de la portada
+    bb:paintBorder(cx, cy, real_w, real_h, math.max(2, s(2)), c.fg, 0)
+
     -- Metadatos a la derecha sobre la onda (sin cajas pesadas!)
-    local rx = cx + cw + s(24)
+    local rx = cx + real_w + s(24)
     local rw = x + w - rx - pad
     local ty = cy + s(28)
 
@@ -221,7 +230,7 @@ function PSPBookInfoView:paintTo(bb, x, y)
     self.theme:paintThinProgress(bb, rx, line_y + s(76), rw, math.max(4, s(5)), self.meta.pct)
 
     -- Sinopsis limpia flotando sobre la onda
-    local desc_y = math.max(cy + ch + s(34), line_y + s(124))
+    local desc_y = math.max(cy + real_h + s(34), line_y + s(124))
     local desc_text = (self.meta.description ~= "")
         and self.meta.description
         or ("Archivo: " .. (self.filepath or ""))
@@ -235,19 +244,23 @@ function PSPBookInfoView:paintTo(bb, x, y)
 
     -- Botonera inferior oficial PSP (táctil!)
     local legend_y = y + h - s(56)
-    local btn_h = s(48)
     self.hit_btns = {}
     local actions = {
         { label = "✕ Leer ahora", cb = function()
             UIManager:close(self)
             if self.onRead then self.onRead(self.filepath) end
         end },
-        { label = "○ Volver", cb = function()
-            UIManager:close(self)
-        end },
     }
-    if self.onOptions then
-        table.insert(actions, 2, {
+    if self.onDelete then
+        table.insert(actions, {
+            label = "□ Eliminar",
+            cb = function()
+                UIManager:close(self)
+                self.onDelete(self.filepath, self.meta.title)
+            end,
+        })
+    elseif self.onOptions then
+        table.insert(actions, {
             label = "△ Opciones",
             cb = function()
                 UIManager:close(self)
@@ -255,6 +268,12 @@ function PSPBookInfoView:paintTo(bb, x, y)
             end,
         })
     end
+    table.insert(actions, {
+        label = "○ Volver",
+        cb = function()
+            UIManager:close(self)
+        end,
+    })
 
     local col_w = math.floor((w - pad * 2) / #actions)
     for i, act in ipairs(actions) do

@@ -246,17 +246,17 @@ function EXMBTheme:paintWave(bb, x, y, w, h)
 end
 
 ------------------------------------------------------------------------
--- 1B. Logo oficial KSP OS arriba a la derecha (geometría exacta PSP)
+-- 1B. Logo oficial KSP OS arriba a la izquierda (geometría exacta PSP)
 ------------------------------------------------------------------------
-function EXMBTheme:paintKSPLogoTopRight(bb, x, y, w)
+function EXMBTheme:paintKSPLogoTopLeft(bb, x, y, w)
     local s = function(px) return Screen:scaleBySize(px) end
     local fname = self:isPaper() and "logo_ksp_paper.png" or "logo_ksp_psp.png"
     local path = self.assets_dir .. "/ui/" .. fname
-    local lw = s(172)
+    local lw = s(174)
     local lh = math.max(16, math.floor(lw * (110 / 565)))
-    local margin_r = math.floor(w * 0.022)
-    local lx = x + w - margin_r - lw
-    local ly = y + s(16)
+    local margin_l = math.floor(w * 0.028)
+    local lx = x + margin_l
+    local ly = y + s(18)
     local img = self:_getImage(path, lw, lh, true, true, nil)
     if img then
         pcall(img.paintTo, img, bb, lx, ly)
@@ -393,6 +393,19 @@ local function simpleHash(str)
     return string.format("%08x%08x", h1, h2)
 end
 
+function EXMBTheme:invalidateCoverCache(filepath)
+    if not filepath then return end
+    self.cover_missing[filepath] = nil
+    local cache_png = DataStorage:getDataDir() .. "/cache/exmb_covers/" .. simpleHash(filepath) .. ".png"
+    pcall(os.remove, cache_png)
+    for k, img in pairs(self.cover_cache) do
+        if k:sub(1, #filepath + 1) == (filepath .. "@") then
+            pcall(img.free, img)
+            self.cover_cache[k] = nil
+        end
+    end
+end
+
 function EXMBTheme:getCoverThumbWidget(filepath, cw, ch)
     if not filepath or filepath == "" or self.cover_missing[filepath] then
         return nil
@@ -413,7 +426,12 @@ function EXMBTheme:getCoverThumbWidget(filepath, cw, ch)
             if doc.getCoverPageImage then
                 local ok_c, cover_bb = pcall(doc.getCoverPageImage, doc)
                 if ok_c and cover_bb then
-                    local ok_s, scaled = pcall(RenderImage.scaleBlitBuffer, RenderImage, cover_bb, 160, 224, true)
+                    -- Mantener relación de aspecto real de cada portada al generar la miniatura
+                    local ow, oh = cover_bb:getWidth(), cover_bb:getHeight()
+                    local sc = math.min(180 / math.max(1, ow), 240 / math.max(1, oh), 1)
+                    local tw = math.max(16, math.floor(ow * sc + 0.5))
+                    local th = math.max(16, math.floor(oh * sc + 0.5))
+                    local ok_s, scaled = pcall(RenderImage.scaleBlitBuffer, RenderImage, cover_bb, tw, th, true)
                     local target_bb = (ok_s and scaled) or cover_bb
                     local ok_w = pcall(target_bb.writeToFile, target_bb, cache_png, "png", nil, true)
                     if ok_w and util.fileExists(cache_png) then
@@ -453,32 +471,39 @@ function EXMBTheme:getCoverThumbWidget(filepath, cw, ch)
     return widget
 end
 
--- Pinta una carátula estilo ICON0 del menú de juegos de PSP (con sombra prerenderizada + marco activo)
+-- Pinta una carátula estilo ICON0 del menú de juegos de PSP adaptando sombra y borde al tamaño REAL de la portada
 function EXMBTheme:paintBookCoverCard(bb, center_x, center_y, cw, ch, filepath, is_active)
     local s = function(px) return Screen:scaleBySize(px) end
     local c = self:getColors()
-    local bx = math.floor(center_x - cw / 2)
-    local by = math.floor(center_y - ch / 2)
+    local rw, rh = cw, ch
 
-    -- 1. Sombra Gaussiana prerenderizada detrás de la carátula
-    self:paintCoverShadow(bb, bx, by, cw, ch)
-
-    -- 2. Fondo base de la carátula
-    local card_bg = self:isPaper() and Blitbuffer.COLOR_GRAY_E or Blitbuffer.COLOR_GRAY_2
-    bb:paintRect(bx, by, cw, ch, card_bg)
-
-    -- 3. Portada real escalada limpiamente (o icono sub_book si el archivo no tiene portada)
     local img = self:getCoverThumbWidget(filepath, cw, ch)
+    if img then
+        local ok_sz, sz = pcall(img.getSize, img)
+        if ok_sz and sz and sz.w > 0 and sz.h > 0 then
+            rw, rh = sz.w, sz.h
+        end
+    end
+
+    local bx = math.floor(center_x - rw / 2)
+    local by = math.floor(center_y - rh / 2)
+
+    -- 1. Sombra Gaussiana prerenderizada ajustada al tamaño exacto de la portada
+    self:paintCoverShadow(bb, bx, by, rw, rh)
+
+    -- 2. Portada real (o tarjeta con icono sub_book si no tiene portada)
     if img then
         pcall(img.paintTo, img, bb, bx, by)
     else
-        self:paintIcon(bb, center_x, center_y, math.floor(cw * 0.68), "sub_book", is_active)
+        local card_bg = self:isPaper() and Blitbuffer.COLOR_GRAY_E or Blitbuffer.COLOR_GRAY_2
+        bb:paintRect(bx, by, rw, rh, card_bg)
+        self:paintIcon(bb, center_x, center_y, math.floor(rw * 0.68), "sub_book", is_active)
     end
 
-    -- 4. Marco característico de carátula seleccionada en PSP (blanco nítido en activo, sutil en inactivo)
+    -- 3. Marco característico ajustado exactamente al borde de la portada
     local border_w = is_active and math.max(2, s(2)) or math.max(1, s(1))
     local border_col = is_active and c.fg or c.sep
-    bb:paintBorder(bx, by, cw, ch, border_w, border_col, 0)
+    bb:paintBorder(bx, by, rw, rh, border_w, border_col, 0)
 end
 
 ------------------------------------------------------------------------

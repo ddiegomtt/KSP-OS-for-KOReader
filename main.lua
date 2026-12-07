@@ -12,7 +12,8 @@ local EXMBUpdater = require("exmb_updater")
 local XMBView = require("exmb_view")
 
 local EXMB_AUTOSTART_KEY = "exmb_autostart"
-local autostart_done = false
+local kspos_shell_active = nil -- nil = decidir por autostart; true = volver siempre a KSP OS; false = usuario pulsó Salir
+local last_cat_index = 2
 
 local EXMB = WidgetContainer:extend{
     name = "kspos",
@@ -51,10 +52,18 @@ function EXMB:init()
     self:onDispatcherRegisterActions()
     self.ui.menu:registerToMainMenu(self)
 
-    if not self.ui.document and not autostart_done and G_reader_settings:isTrue(EXMB_AUTOSTART_KEY) then
-        autostart_done = true
+    -- Si kspos_shell_active aún no se ha inicializado, respetar ajuste de arranque automático
+    if kspos_shell_active == nil then
+        kspos_shell_active = G_reader_settings:isTrue(EXMB_AUTOSTART_KEY)
+    end
+
+    -- Cada vez que KOReader vuelve al inicio / FileManager (ej. al cerrar un libro o pulsar Inicio),
+    -- reabrir KSP OS automáticamente mientras el usuario no haya pulsado explícitamente "○ Salir"
+    if not self.ui.document and kspos_shell_active then
         UIManager:nextTick(function()
-            self:showXMB()
+            if kspos_shell_active and not self.active_view then
+                self:showXMB()
+            end
         end)
     end
 end
@@ -191,27 +200,41 @@ function EXMB:showReaderPanel()
         ui = self.ui,
         theme_id = EXMBTheme.getSavedTheme(),
         onOpenHome = function()
-            self:showXMB()
+            kspos_shell_active = true
+            if self.ui and self.ui.document and self.ui.onClose then
+                self.ui:onClose()
+            else
+                self:showXMB()
+            end
         end,
     })
 end
 
 function EXMB:showXMB()
     if self.active_view then return end
+    kspos_shell_active = true
     local view
     view = XMBView:new{
         plugin_path = self.path,
         ui = self.ui,
+        cat_index = last_cat_index,
         onOpenBook = function(filepath)
+            last_cat_index = view.cat_index or last_cat_index
+            kspos_shell_active = true -- Al cerrar el libro volverá automáticamente a KSP OS!
             self.active_view = nil
             UIManager:close(view)
             ReaderUI:showReader(filepath)
         end,
         onCloseXMB = function()
+            last_cat_index = view.cat_index or last_cat_index
+            kspos_shell_active = false -- El usuario salió explícitamente a KOReader nativo
             self.active_view = nil
             UIManager:close(view)
         end,
         onClosed = function()
+            if view and view.cat_index then
+                last_cat_index = view.cat_index
+            end
             self.active_view = nil
         end,
     }
