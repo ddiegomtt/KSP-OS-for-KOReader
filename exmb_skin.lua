@@ -1,3 +1,4 @@
+local Blitbuffer = require("ffi/blitbuffer")
 local Device = require("device")
 local Event = require("ui/event")
 local Geom = require("ui/geometry")
@@ -12,6 +13,15 @@ local util = require("util")
 local EXMBTheme = require("exmb_theme")
 local Dialogs = require("exmb_dialogs")
 local ReaderUI_PSP = require("exmb_reader_ui")
+
+local ok_im, InfoMessage = pcall(require, "ui/widget/infomessage")
+if not ok_im then InfoMessage = nil end
+
+local ok_cb, ConfirmBox = pcall(require, "ui/widget/confirmbox")
+if not ok_cb then ConfirmBox = nil end
+
+local ok_bd, ButtonDialog = pcall(require, "ui/widget/buttondialog")
+if not ok_bd then ButtonDialog = nil end
 
 local ok_ss, Screensaver = pcall(require, "ui/screensaver")
 if not ok_ss then Screensaver = nil end
@@ -296,12 +306,156 @@ EXMBSkin.PSPReaderPanel = PSPReaderPanel
 -- Reemplaza el recuadro por la franja superior translúcida prerenderizada PSP
 ------------------------------------------------------------------------
 local orig_notif_paintTo = nil
+local orig_info_show = nil
+local orig_info_paintTo = nil
+local orig_cb_init = nil
+local orig_cb_paintTo = nil
+local orig_cb_tap = nil
+local orig_bd_init = nil
+local orig_bd_paintTo = nil
+local orig_bd_setTitle = nil
+local orig_bd_tap = nil
 local orig_ss_setup = nil
 local orig_ss_expects_portrait = nil
 local orig_reader_menu_show = nil
 local orig_reader_config_show = nil
 local skin_theme = nil
 local skin_plugin_path = nil
+
+local function getSkinTheme()
+    local saved_theme = EXMBTheme.getSavedTheme()
+    if not skin_theme then
+        skin_theme = EXMBTheme:new(skin_plugin_path, saved_theme)
+    else
+        skin_theme:setTheme(saved_theme)
+    end
+    return skin_theme
+end
+
+local function pickPSPNoticeIcon(text_str)
+    local low = tostring(text_str or ""):lower()
+    if low:find("usb", 1, true) or low:find("mtp", 1, true) or low:find("cable", 1, true)
+        or low:find("transfer", 1, true) or low:find("comput", 1, true) or low:find("ordenador", 1, true) then
+        return "cat_usb"
+    elseif low:find("wi%-fi") or low:find("wifi", 1, true) or low:find("red", 1, true)
+        or low:find("network", 1, true) or low:find("github", 1, true) or low:find("opds", 1, true)
+        or low:find("calibre", 1, true) or low:find("ssh", 1, true) or low:find("nube", 1, true) then
+        return "cat_network"
+    elseif low:find("abriendo", 1, true) or low:find("opening", 1, true) or low:find("libro", 1, true)
+        or low:find("book", 1, true) or low:find("manga", 1, true) or low:find("documento", 1, true) then
+        return "cat_reading"
+    end
+    return "ic_info"
+end
+
+local function wrapNoticeLines(text_str, face, max_w, max_lines)
+    local lines = {}
+    local raw = tostring(text_str or ""):gsub("\r", "")
+    for para in (raw .. "\n"):gmatch("(.-)\n") do
+        local trimmed = para:gsub("^%s+", ""):gsub("%s+$", "")
+        if trimmed == "" then
+            if #lines > 0 and #lines < max_lines then
+                table.insert(lines, "")
+            end
+        else
+            local cur = ""
+            for word in trimmed:gmatch("%S+") do
+                local cand = (cur == "") and word or (cur .. " " .. word)
+                if RenderText:sizeUtf8Text(0, max_w + 40, face, cand, true).x <= max_w then
+                    cur = cand
+                else
+                    if cur ~= "" then
+                        table.insert(lines, cur)
+                        if #lines >= max_lines then return lines end
+                    end
+                    cur = word
+                end
+            end
+            if cur ~= "" and #lines < max_lines then
+                table.insert(lines, cur)
+            end
+        end
+        if #lines >= max_lines then break end
+    end
+    if #lines == 0 then table.insert(lines, "") end
+    return lines
+end
+
+local function paintPSPGlassBand(bb, theme, x, band_y, w, band_h)
+    local s = function(px) return Screen:scaleBySize(px) end
+    local c = theme:getColors()
+    local tone = theme:getTone()
+    local sh_h = s(10)
+    local fill = (tone == "paper") and Blitbuffer.COLOR_GRAY_E
+        or ((tone == "silver") and Blitbuffer.COLOR_GRAY_4 or Blitbuffer.COLOR_GRAY_1)
+    local sh_col = (tone == "paper") and Blitbuffer.COLOR_GRAY_B or Blitbuffer.COLOR_BLACK
+
+    -- Sombra superior e inferior sutil + banda cristal PSP + hilos luminosos arriba y abajo
+    bb:paintRect(x, band_y - sh_h, w, sh_h, sh_col)
+    bb:paintRect(x, band_y + band_h, w, sh_h, sh_col)
+    bb:paintRect(x, band_y, w, band_h, fill)
+    local ln_h = math.max(2, s(2))
+    bb:paintRect(x, band_y, w, ln_h, c.line)
+    bb:paintRect(x, band_y + band_h - ln_h, w, ln_h, c.line)
+    return Geom:new{ x = x, y = band_y - sh_h, w = w, h = band_h + sh_h * 2 }
+end
+
+local function canSkinInfoMessage(im)
+    if not im or not EXMBSkin.isNotificationSkinEnabled() or not skin_plugin_path then return false end
+    if im.height or im.image then return false end
+    local txt = tostring(im.text or "")
+    if #txt > 420 then return false end
+    return true
+end
+
+local function computeInfoBandMetrics(im)
+    local theme = getSkinTheme()
+    local w, h = Screen:getWidth(), Screen:getHeight()
+    local s = function(px) return Screen:scaleBySize(px) end
+    local f = theme:getFonts(w, h)
+    local pad_x = s(36)
+    local icon_sz = s(46)
+    local text_x = pad_x + icon_sz + s(24)
+    local max_tw = math.max(s(120), w - text_x - pad_x)
+    local lines = wrapNoticeLines(im.text, f.item, max_tw, 8)
+    local line_h = s(30)
+    local show_hint = (im.dismissable ~= false) and (not im.timeout)
+    local content_h = math.max(icon_sz, #lines * line_h) + (show_hint and s(28) or 0)
+    local band_h = math.max(s(112), content_h + s(56))
+    local band_y = math.floor((h - band_h) / 2)
+    return theme, w, h, band_y, band_h, lines, line_h, text_x, max_tw, pad_x, icon_sz, show_hint
+end
+
+local function canSkinConfirmBox(cb)
+    if not cb or not EXMBSkin.isNotificationSkinEnabled() or not skin_plugin_path then return false end
+    if cb._added_widgets or cb.other_buttons then return false end
+    local txt = tostring(cb.text or "")
+    if #txt > 480 then return false end
+    return true
+end
+
+local function canSkinButtonDialog(bd)
+    if not bd or not EXMBSkin.isNotificationSkinEnabled() or not skin_plugin_path then return false end
+    if bd._added_widgets or not bd.title or bd.title == "" then return false end
+    if type(bd.buttons) ~= "table" or #bd.buttons ~= 1 then return false end
+    if type(bd.buttons[1]) ~= "table" or #bd.buttons[1] < 1 or #bd.buttons[1] > 2 then return false end
+    return true
+end
+
+local function isUSBMTPDialog(bd)
+    local low = tostring(bd.title or ""):lower()
+    if low:find("usb", 1, true) or low:find("mtp", 1, true) or low:find("computer", 1, true)
+        or low:find("computadora", 1, true) or low:find("ordenador", 1, true) or low:find("transfer", 1, true) then
+        return true
+    end
+    for _, b in ipairs((bd.buttons and bd.buttons[1]) or {}) do
+        local bt = tostring(b.text or ""):lower()
+        if bt:find("transfer", 1, true) or bt:find("usb", 1, true) or bt:find("mtp", 1, true) then
+            return true
+        end
+    end
+    return false
+end
 
 function EXMBSkin.isMyShellDominant()
     if not G_reader_settings then return true end
@@ -366,14 +520,9 @@ function EXMBSkin.install(plugin_path)
                 return orig_notif_paintTo(self, bb, x, y)
             end
             local ok = pcall(function()
-                local saved_theme = EXMBTheme.getSavedTheme()
-                if not skin_theme then
-                    skin_theme = EXMBTheme:new(skin_plugin_path, saved_theme)
-                else
-                    skin_theme:setTheme(saved_theme)
-                end
+                local theme = getSkinTheme()
                 local w = Screen:getWidth()
-                local bar_h = skin_theme:paintTopStrip(bb, 0, 0, w, tostring(self.text or ""), nil)
+                local bar_h = theme:paintTopStrip(bb, 0, 0, w, tostring(self.text or ""), nil)
                 if self.frame then
                     self.frame.dimen = Geom:new{ x = 0, y = 0, w = w, h = bar_h + Screen:scaleBySize(12) }
                 end
@@ -381,6 +530,342 @@ function EXMBSkin.install(plugin_path)
             if not ok then
                 return orig_notif_paintTo(self, bb, x, y)
             end
+        end
+    end
+
+    -- A2. Hook reversible para InfoMessage ("Abriendo el libro...", avisos MTP/cable USB, avisos KOReader)
+    if InfoMessage and not orig_info_paintTo and type(InfoMessage.paintTo) == "function" then
+        orig_info_show = InfoMessage.onShow
+        orig_info_paintTo = InfoMessage.paintTo
+
+        InfoMessage.onShow = function(self)
+            if canSkinInfoMessage(self) and self.movable then
+                pcall(function()
+                    local _, w, _, band_y, band_h = computeInfoBandMetrics(self)
+                    local sh = Screen:scaleBySize(10)
+                    self.movable.dimen = Geom:new{ x = 0, y = band_y - sh, w = w, h = band_h + sh * 2 }
+                end)
+            end
+            return orig_info_show(self)
+        end
+
+        InfoMessage.paintTo = function(self, bb, x, y)
+            if self.invisible then return end
+            if not canSkinInfoMessage(self) then
+                return orig_info_paintTo(self, bb, x, y)
+            end
+            local ok = pcall(function()
+                local theme, w, h, band_y, band_h, lines, line_h, text_x, max_tw, pad_x, icon_sz, show_hint = computeInfoBandMetrics(self)
+                local s = function(px) return Screen:scaleBySize(px) end
+                local c = theme:getColors()
+                local f = theme:getFonts(w, h)
+
+                local dirty_rect = paintPSPGlassBand(bb, theme, 0, band_y, w, band_h)
+                if self.movable then self.movable.dimen = dirty_rect end
+
+                -- Icono Studio PNG inteligente según el mensaje (USB, Red, Leyendo, Info)
+                local icon_name = pickPSPNoticeIcon(self.text)
+                local ic_cx = pad_x + math.floor(icon_sz / 2)
+                local ic_cy = band_y + math.floor(band_h / 2) - (show_hint and s(8) or 0)
+                theme:paintIcon(bb, ic_cx, ic_cy, icon_sz, icon_name, true)
+
+                -- Texto centrado verticalmente
+                local text_block_h = #lines * line_h
+                local ty = band_y + math.floor((band_h - text_block_h - (show_hint and s(20) or 0)) / 2) + s(21)
+                for i, ln in ipairs(lines) do
+                    if ln ~= "" then
+                        theme:paintText(bb, text_x, ty + (i - 1) * line_h, f.item, ln, c.fg, max_tw, c.shadow)
+                    end
+                end
+
+                if show_hint then
+                    local hint = "✕ Tocar para continuar"
+                    local hw = RenderText:sizeUtf8Text(0, w, f.small, hint, true).x
+                    theme:paintText(bb, math.floor((w - hw) / 2), band_y + band_h - s(14), f.small, hint, c.dim, w - s(40), c.shadow)
+                end
+            end)
+            if not ok then
+                return orig_info_paintTo(self, bb, x, y)
+            end
+        end
+    end
+
+    -- A3. Hook reversible para ConfirmBox (diálogos Sí/No de KOReader, reiniciar MTP, salir, etc.)
+    if ConfirmBox and not orig_cb_init and type(ConfirmBox.init) == "function" then
+        orig_cb_init = ConfirmBox.init
+        orig_cb_paintTo = ConfirmBox.paintTo or InputContainer.paintTo
+        orig_cb_tap = ConfirmBox.onTapClose
+
+        ConfirmBox.init = function(self)
+            orig_cb_init(self)
+            if canSkinConfirmBox(self) then
+                self._ksp_skinned = true
+                self._ksp_hits = {}
+                -- Evita que botones internos ocultos intercepten los toques del estilo PSP
+                self[1] = nil
+                local w, h = Screen:getWidth(), Screen:getHeight()
+                self.movable = { dimen = Geom:new{ x = 0, y = 0, w = w, h = h } }
+                self.ges_events.TapClose = {
+                    GestureRange:new{
+                        ges = "tap",
+                        range = Geom:new{ x = 0, y = 0, w = w, h = h },
+                    },
+                }
+            else
+                self._ksp_skinned = false
+            end
+        end
+
+        ConfirmBox.paintTo = function(self, bb, x, y)
+            if not self._ksp_skinned then
+                return orig_cb_paintTo(self, bb, x, y)
+            end
+            local ok = pcall(function()
+                local theme = getSkinTheme()
+                local w, h = Screen:getWidth(), Screen:getHeight()
+                local s = function(px) return Screen:scaleBySize(px) end
+                local c = theme:getColors()
+                local f = theme:getFonts(w, h)
+
+                local pad_x = s(36)
+                local icon_sz = s(46)
+                local text_x = pad_x + icon_sz + s(24)
+                local max_tw = math.max(s(140), w - text_x - pad_x)
+                local lines = wrapNoticeLines(self.text, f.item, max_tw, 8)
+                local line_h = s(30)
+                local btn_area_h = s(76)
+                local body_h = math.max(icon_sz, #lines * line_h)
+                local band_h = math.max(s(190), body_h + btn_area_h + s(58))
+                local band_y = math.floor((h - band_h) / 2)
+
+                local dirty_rect = paintPSPGlassBand(bb, theme, 0, band_y, w, band_h)
+                self.movable = { dimen = dirty_rect }
+                self._ksp_band = Geom:new{ x = 0, y = band_y, w = w, h = band_h }
+                self._ksp_hits = {}
+
+                local icon_name = pickPSPNoticeIcon(self.text)
+                theme:paintIcon(bb, pad_x + math.floor(icon_sz / 2), band_y + s(28) + math.floor(body_h / 2), icon_sz, icon_name, true)
+
+                local ty = band_y + s(46)
+                for i, ln in ipairs(lines) do
+                    if ln ~= "" then
+                        theme:paintText(bb, text_x, ty + (i - 1) * line_h, f.item, ln, c.fg, max_tw, c.shadow)
+                    end
+                end
+
+                local sep_y = band_y + band_h - btn_area_h
+                bb:paintRect(pad_x, sep_y, w - pad_x * 2, 1, c.sep)
+
+                local by = sep_y + s(46)
+                local btns = {}
+                table.insert(btns, {
+                    label = tostring(self.cancel_text or "Cancelar"),
+                    primary = false,
+                    cb = function()
+                        if self.cancel_callback then self.cancel_callback() end
+                        UIManager:close(self)
+                    end,
+                })
+                if not self.no_ok_button then
+                    table.insert(btns, {
+                        label = tostring(self.ok_text or "Aceptar"),
+                        primary = true,
+                        cb = function()
+                            if self.ok_callback then self.ok_callback() end
+                            if not self.keep_dialog_open then
+                                UIManager:close(self)
+                            end
+                        end,
+                    })
+                end
+
+                local col_w = math.floor((w - pad_x * 2) / #btns)
+                for i, b in ipairs(btns) do
+                    local bx = pad_x + (i - 1) * col_w
+                    local lw = RenderText:sizeUtf8Text(0, col_w - s(16), f.title, b.label, true).x
+                    local lx = bx + math.floor((col_w - lw) / 2)
+                    theme:paintText(bb, lx, by, f.title, b.label, b.primary and c.fg or c.dim, col_w - s(16), c.shadow)
+                    if b.primary then
+                        bb:paintRect(lx, by + s(8), lw, math.max(2, s(2)), c.line)
+                    end
+                    table.insert(self._ksp_hits, {
+                        x1 = bx, y1 = sep_y, x2 = bx + col_w, y2 = band_y + band_h,
+                        cb = b.cb,
+                    })
+                end
+            end)
+            if not ok then
+                return orig_cb_paintTo(self, bb, x, y)
+            end
+        end
+
+        ConfirmBox.onTapClose = function(self, arg, ges)
+            if not self._ksp_skinned then
+                return orig_cb_tap(self, arg, ges)
+            end
+            local tx, ty = ges.pos.x, ges.pos.y
+            for _, hit in ipairs(self._ksp_hits or {}) do
+                if tx >= hit.x1 and tx <= hit.x2 and ty >= hit.y1 and ty <= hit.y2 then
+                    if hit.cb then hit.cb() end
+                    return true
+                end
+            end
+            if self.dismissable and self._ksp_band and ges.pos:notIntersectWith(self._ksp_band) then
+                self:onClose()
+            end
+            return true
+        end
+    end
+
+    -- A4. Hook reversible para ButtonDialog (pantalla viva de transferencia USB KindleMTP y diálogos cortos)
+    if ButtonDialog and not orig_bd_init and type(ButtonDialog.init) == "function" then
+        orig_bd_init = ButtonDialog.init
+        orig_bd_paintTo = ButtonDialog.paintTo
+        orig_bd_setTitle = ButtonDialog.setTitle
+        orig_bd_tap = ButtonDialog.onTapClose
+
+        ButtonDialog.init = function(self)
+            orig_bd_init(self)
+            if canSkinButtonDialog(self) then
+                self._ksp_skinned = true
+                self._ksp_is_usb = isUSBMTPDialog(self)
+                self._ksp_hits = {}
+                self[1] = nil
+                local w, h = Screen:getWidth(), Screen:getHeight()
+                self.movable = { dimen = Geom:new{ x = 0, y = 0, w = w, h = h } }
+                self.dimen = self.movable.dimen
+                self.ges_events.TapClose = {
+                    GestureRange:new{
+                        ges = "tap",
+                        range = Geom:new{ x = 0, y = 0, w = w, h = h },
+                    },
+                }
+            else
+                self._ksp_skinned = false
+            end
+        end
+
+        ButtonDialog.setTitle = function(self, title)
+            if self._ksp_skinned then
+                self.title = title
+                UIManager:setDirty(self, "ui")
+                return
+            end
+            return orig_bd_setTitle(self, title)
+        end
+
+        ButtonDialog.paintTo = function(self, bb, x, y)
+            if not self._ksp_skinned then
+                return orig_bd_paintTo(self, bb, x, y)
+            end
+            local ok = pcall(function()
+                local theme = getSkinTheme()
+                local w, h = Screen:getWidth(), Screen:getHeight()
+                local s = function(px) return Screen:scaleBySize(px) end
+                local c = theme:getColors()
+                local f = theme:getFonts(w, h)
+                self._ksp_hits = {}
+
+                local row_btns = (self.buttons and self.buttons[1]) or {}
+
+                if self._ksp_is_usb then
+                    -- Pantalla completa oficial Sony PSP Modo USB (KindleMTP vivo!)
+                    theme:paintWave(bb, 0, 0, w, h)
+                    theme:paintTopStrip(bb, 0, 0, w, "Conexión USB · KindleMTP", nil)
+
+                    local cx = math.floor(w / 2)
+                    local ic_y = math.floor(h * 0.36)
+                    theme:paintFocusGlow(bb, cx, ic_y, s(128))
+                    theme:paintIcon(bb, cx, ic_y, s(82), "cat_usb", true)
+
+                    local lines = wrapNoticeLines(self.title, f.hero, w - s(80), 4)
+                    local ty = ic_y + s(86)
+                    for i, ln in ipairs(lines) do
+                        local lw = RenderText:sizeUtf8Text(0, w - s(64), f.hero, ln, true).x
+                        theme:paintText(bb, math.floor((w - lw) / 2), ty + (i - 1) * s(38), f.hero, ln, c.fg, w - s(64), c.shadow)
+                    end
+
+                    local sub_t = "No desconectes el cable hasta detener la transferencia"
+                    local sw = RenderText:sizeUtf8Text(0, w - s(64), f.sub, sub_t, true).x
+                    theme:paintText(bb, math.floor((w - sw) / 2), ty + #lines * s(38) + s(18), f.sub, sub_t, c.dim, w - s(64), c.shadow)
+
+                    local by = math.floor(h * 0.76)
+                    local col_w = math.floor((w - s(80)) / math.max(1, #row_btns))
+                    for i, b in ipairs(row_btns) do
+                        local bx = s(40) + (i - 1) * col_w
+                        local lbl = tostring(b.text or "Detener")
+                        local lw = RenderText:sizeUtf8Text(0, col_w - s(16), f.title, lbl, true).x
+                        local lx = bx + math.floor((col_w - lw) / 2)
+                        theme:paintText(bb, lx, by, f.title, lbl, c.fg, col_w - s(16), c.shadow)
+                        bb:paintRect(lx, by + s(9), lw, math.max(2, s(2)), c.line)
+                        table.insert(self._ksp_hits, {
+                            x1 = bx, y1 = by - s(36), x2 = bx + col_w, y2 = by + s(34),
+                            cb = b.callback,
+                        })
+                    end
+
+                    theme:paintBottomLegend(bb, 0, 0, w, h, "✕ Toca para detener transferencia USB")
+                    self._ksp_band = Geom:new{ x = 0, y = 0, w = w, h = h }
+                    self.movable = { dimen = self._ksp_band }
+                    self.dimen = self._ksp_band
+                else
+                    -- Banda cristal Sony PSP centrada para diálogos cortos con título
+                    local pad_x = s(36)
+                    local lines = wrapNoticeLines(self.title, f.item, w - pad_x * 2, 6)
+                    local line_h = s(30)
+                    local btn_area_h = s(76)
+                    local band_h = math.max(s(176), #lines * line_h + btn_area_h + s(54))
+                    local band_y = math.floor((h - band_h) / 2)
+
+                    local dirty_rect = paintPSPGlassBand(bb, theme, 0, band_y, w, band_h)
+                    self._ksp_band = Geom:new{ x = 0, y = band_y, w = w, h = band_h }
+                    self.movable = { dimen = dirty_rect }
+                    self.dimen = dirty_rect
+
+                    local ty = band_y + s(44)
+                    for i, ln in ipairs(lines) do
+                        local lw = RenderText:sizeUtf8Text(0, w - pad_x * 2, f.item, ln, true).x
+                        theme:paintText(bb, math.floor((w - lw) / 2), ty + (i - 1) * line_h, f.item, ln, c.fg, w - pad_x * 2, c.shadow)
+                    end
+
+                    local sep_y = band_y + band_h - btn_area_h
+                    bb:paintRect(pad_x, sep_y, w - pad_x * 2, 1, c.sep)
+                    local by = sep_y + s(46)
+                    local col_w = math.floor((w - pad_x * 2) / math.max(1, #row_btns))
+                    for i, b in ipairs(row_btns) do
+                        local bx = pad_x + (i - 1) * col_w
+                        local lbl = tostring(b.text or "OK")
+                        local lw = RenderText:sizeUtf8Text(0, col_w - s(16), f.title, lbl, true).x
+                        local lx = bx + math.floor((col_w - lw) / 2)
+                        theme:paintText(bb, lx, by, f.title, lbl, c.fg, col_w - s(16), c.shadow)
+                        bb:paintRect(lx, by + s(8), lw, math.max(2, s(2)), c.line)
+                        table.insert(self._ksp_hits, {
+                            x1 = bx, y1 = sep_y, x2 = bx + col_w, y2 = band_y + band_h,
+                            cb = b.callback,
+                        })
+                    end
+                end
+            end)
+            if not ok then
+                return orig_bd_paintTo(self, bb, x, y)
+            end
+        end
+
+        ButtonDialog.onTapClose = function(self, arg, ges)
+            if not self._ksp_skinned then
+                return orig_bd_tap(self, arg, ges)
+            end
+            local tx, ty = ges.pos.x, ges.pos.y
+            for _, hit in ipairs(self._ksp_hits or {}) do
+                if tx >= hit.x1 and tx <= hit.x2 and ty >= hit.y1 and ty <= hit.y2 then
+                    if hit.cb then hit.cb() end
+                    return true
+                end
+            end
+            if self.dismissable ~= false and self._ksp_band and ges.pos:notIntersectWith(self._ksp_band) then
+                self:onClose()
+            end
+            return true
         end
     end
 

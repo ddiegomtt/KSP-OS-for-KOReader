@@ -526,8 +526,8 @@ function XMBView:buildKSPSettingsItems()
             end,
         },
         {
-            title = "Notificaciones en barra superior PSP",
-            sub = notif_skin and "● Activado (HUD translúcido PSP)" or "○ Desactivado (KOReader nativo)",
+            title = "Notificaciones y avisos estilo PSP",
+            sub = notif_skin and "● Activado (abriendo libro, avisos MTP, alertas PSP)" or "○ Desactivado (avisos nativos KOReader)",
             icon = "ic_info",
             action = function()
                 G_reader_settings:saveSetting(EXMBSkin.SKIN_NOTIF_KEY, not notif_skin)
