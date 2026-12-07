@@ -107,16 +107,28 @@ function PSPConfigDialog:init()
     }
 end
 
+function PSPConfigDialog:refreshMenuRegion(flash)
+    local h = self.dimen.h
+    local top_y = self.scrim_y or math.floor(h * 0.44)
+    if self.prev_scrim_y and self.prev_scrim_y < top_y then
+        top_y = self.prev_scrim_y
+    end
+    top_y = math.max(0, top_y - Screen:scaleBySize(16))
+    local region = Geom:new{ x = 0, y = top_y, w = self.dimen.w, h = h - top_y }
+    UIManager:setDirty("all", flash and "flashui" or "ui", region)
+end
+
 function PSPConfigDialog:onShowConfigPanel(index)
     local total = self.config_options and #self.config_options or 1
+    self.prev_scrim_y = self.scrim_y
     self.panel_index = math.max(1, math.min(index or 1, total))
     self.row_scroll = 0
-    UIManager:setDirty(self, "ui")
+    self:refreshMenuRegion(true)
     return true
 end
 
 function PSPConfigDialog:update()
-    UIManager:setDirty(self, "ui")
+    self:refreshMenuRegion(true)
 end
 
 function PSPConfigDialog:onMakeDefault(name, name_text, values, labels, position)
@@ -133,6 +145,7 @@ function PSPConfigDialog:onCloseWidget()
     if self.close_callback then
         pcall(self.close_callback)
     end
+    UIManager:setDirty("all", "flashui")
 end
 
 function PSPConfigDialog:getOptionCurrentValue(opt)
@@ -175,7 +188,7 @@ function PSPConfigDialog:applyOptionChoice(opt, pos)
             local arg = (type(args) == "table") and args[pos] or (type(vals) == "table" and vals[pos] or nil)
             self.ui:handleEvent(Event:new(ev, arg))
         end
-        UIManager:setDirty("all", "ui")
+        UIManager:setDirty("all", "flashui")
     end)
 end
 
@@ -400,7 +413,7 @@ function PSPConfigDialog:onSwipe(arg, ges)
         local rows = self:getVisibleRows()
         if self.row_scroll + 1 < #rows then
             self.row_scroll = self.row_scroll + 1
-            UIManager:setDirty(self, "ui")
+            self:refreshMenuRegion(true)
         end
         return true
     end
@@ -512,13 +525,19 @@ function PSPReaderTopMenu:getCurrentEntries()
     return out
 end
 
+function PSPReaderTopMenu:refreshTopMenuRegion(flash)
+    local bot_y = self.panel_bottom or math.floor(self.dimen.h * 0.62)
+    local region = Geom:new{ x = 0, y = 0, w = self.dimen.w, h = math.min(self.dimen.h, bot_y + Screen:scaleBySize(12)) }
+    UIManager:setDirty("all", flash and "flashui" or "ui", region)
+end
+
 function PSPReaderTopMenu:activateEntry(item)
     if not item or not item.enabled then return end
     if item.is_back then
         table.remove(self.drill_stack)
         self.page_offset = 0
         self.focus_idx = 1
-        UIManager:setDirty(self, "ui")
+        self:refreshTopMenuRegion(true)
         return
     end
     local e = item.entry
@@ -536,7 +555,7 @@ function PSPReaderTopMenu:activateEntry(item)
         table.insert(self.drill_stack, { title = item.title, entries = sub, loader = loader })
         self.page_offset = 0
         self.focus_idx = 1
-        UIManager:setDirty(self, "ui")
+        self:refreshTopMenuRegion(true)
     elseif type(e.callback) == "function" then
         local keep = e.keep_menu_open
         if not keep then
@@ -544,7 +563,7 @@ function PSPReaderTopMenu:activateEntry(item)
         end
         pcall(e.callback, self:makeProxy())
         if keep then
-            UIManager:setDirty(self, "ui")
+            self:refreshTopMenuRegion(true)
         end
     end
 end
@@ -600,7 +619,7 @@ function PSPReaderTopMenu:paintTo(bb, x, y)
                 self.drill_stack = {}
                 self.page_offset = 0
                 self.focus_idx = 1
-                UIManager:setDirty(self, "ui")
+                self:refreshTopMenuRegion(true)
             end,
         })
     end
@@ -656,7 +675,7 @@ function PSPReaderTopMenu:paintTo(bb, x, y)
             cb = function()
                 self.page_offset = math.max(0, self.page_offset - vis_n)
                 self.focus_idx = self.page_offset + 1
-                UIManager:setDirty(self, "ui")
+                self:refreshTopMenuRegion(true)
             end,
         })
         table.insert(self.hits, {
@@ -665,7 +684,7 @@ function PSPReaderTopMenu:paintTo(bb, x, y)
                 if self.page_offset + vis_n < #entries then
                     self.page_offset = self.page_offset + vis_n
                     self.focus_idx = self.page_offset + 1
-                    UIManager:setDirty(self, "ui")
+                    self:refreshTopMenuRegion(true)
                 end
             end,
         })
@@ -712,7 +731,7 @@ function PSPReaderTopMenu:onSwipe(arg, ges)
             self.drill_stack = {}
             self.page_offset = 0
             self.focus_idx = 1
-            UIManager:setDirty(self, "ui")
+            self:refreshTopMenuRegion(true)
         end
         return true
     elseif dir == "east" then
@@ -720,12 +739,12 @@ function PSPReaderTopMenu:onSwipe(arg, ges)
             table.remove(self.drill_stack)
             self.page_offset = 0
             self.focus_idx = 1
-            UIManager:setDirty(self, "ui")
+            self:refreshTopMenuRegion(true)
         elseif self.tab_index > 1 then
             self.tab_index = self.tab_index - 1
             self.page_offset = 0
             self.focus_idx = 1
-            UIManager:setDirty(self, "ui")
+            self:refreshTopMenuRegion(true)
         end
         return true
     end
