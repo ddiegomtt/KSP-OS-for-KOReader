@@ -494,38 +494,62 @@ function PSPFrontlightView:paintTo(bb, x, y)
 
     cur_y = cur_y + gap_sec
 
-    -- 4. CONTRASTE DEL TEMA (Oscuro · Plata · Claro sobre la onda actual!)
-    local cur_tone = self.theme:getTone()
-    local fam = EXMBTheme.getWaveFamilyOf(self.theme.theme)
-    local fam_lbl = (fam == "horizon") and "Horizonte" or ((fam == "mist") and "Niebla" or "Clásico")
+    -- 4. CONTRASTE DEL TEMA (Barra deslizable global 0%..100% sobre TODO el tema!)
+    local cur_ct = EXMBTheme.getThemeContrast()
     self.theme:paintText(bb, x + pad, cur_y, f.cat, "4. Contraste del tema", c.sub, fw, c.shadow)
-    local flbl = "Onda: " .. fam_lbl
-    local flw = RenderText:sizeUtf8Text(0, fw, f.sub, flbl, true).x
-    self.theme:paintText(bb, x + w - pad - flw, cur_y, f.sub, flbl, c.dim, nil, c.shadow)
+    local ct_str = string.format("◄   %d%%   ►", cur_ct)
+    local ctw = RenderText:sizeUtf8Text(0, fw, f.cat, ct_str, true).x
+    local ctx = x + w - pad - ctw
+    self.theme:paintText(bb, ctx, cur_y, f.cat, ct_str, c.fg, nil, c.shadow)
 
-    cur_y = cur_y + s(is_l and 42 or 48)
-    local tones = {
-        { id = "dark",   tone_key = "classic", label = "Oscuro" },
-        { id = "silver", tone_key = "silver",  label = "Plata" },
-        { id = "paper",  tone_key = "paper",   label = "Claro" },
+    table.insert(self.hits, {
+        x1 = ctx - s(16), y1 = cur_y - s(28), x2 = ctx + math.floor(ctw / 2), y2 = cur_y + s(12),
+        cb = function()
+            EXMBTheme.setThemeContrast(cur_ct - 5)
+            UIManager:setDirty(self, "ui")
+        end,
+    })
+    table.insert(self.hits, {
+        x1 = ctx + math.floor(ctw / 2), y1 = cur_y - s(28), x2 = x + w - pad + s(16), y2 = cur_y + s(12),
+        cb = function()
+            EXMBTheme.setThemeContrast(cur_ct + 5)
+            UIManager:setDirty(self, "ui")
+        end,
+    })
+
+    local ctbar_y = cur_y + s(16)
+    self.theme:paintThinProgress(bb, x + pad, ctbar_y, fw, bar_h, cur_ct / 100)
+    table.insert(self.hits, {
+        x1 = x + pad, y1 = ctbar_y - s(18), x2 = x + pad + fw, y2 = ctbar_y + bar_h + s(18),
+        cb = function(tx)
+            local ratio = (tx - (x + pad)) / math.max(1, fw)
+            EXMBTheme.setThemeContrast(ratio * 100)
+            UIManager:setDirty(self, "ui")
+        end,
+    })
+
+    local ctp_y = ctbar_y + s(is_l and 38 or 44)
+    local ct_presets = {
+        { label = "Suave 25%",  val = 25 },
+        { label = "Normal 50%", val = 50 },
+        { label = "Alto 75%",   val = 75 },
+        { label = "Máx 100%",   val = 100 },
     }
-    local tcol = math.floor(fw / #tones)
-    for i, tn in ipairs(tones) do
-        local bx = x + pad + (i - 1) * tcol
-        local lw = RenderText:sizeUtf8Text(0, tcol, f.item, tn.label, true).x
-        local lx = bx + math.floor((tcol - lw) / 2)
-        local is_cur = (cur_tone == tn.tone_key)
-        self.theme:paintText(bb, lx, cur_y, f.item, tn.label, is_cur and c.fg or c.dim, tcol, c.shadow)
+    local ctcol = math.floor(fw / #ct_presets)
+    for i, cp in ipairs(ct_presets) do
+        local bx = x + pad + (i - 1) * ctcol
+        local lw = RenderText:sizeUtf8Text(0, ctcol, f.sub, cp.label, true).x
+        local lx = bx + math.floor((ctcol - lw) / 2)
+        local is_cur = math.abs(cur_ct - cp.val) <= 2
+        self.theme:paintText(bb, lx, ctp_y, f.sub, cp.label, is_cur and c.fg or c.dim, ctcol, c.shadow)
         if is_cur then
-            bb:paintRect(lx, cur_y + s(8), lw, math.max(2, s(2)), c.line)
+            bb:paintRect(lx, ctp_y + s(7), lw, math.max(2, s(2)), c.line)
         end
         table.insert(self.hits, {
-            x1 = bx, y1 = cur_y - s(28), x2 = bx + tcol, y2 = cur_y + s(24),
+            x1 = bx, y1 = ctp_y - s(24), x2 = bx + ctcol, y2 = ctp_y + s(20),
             cb = function()
-                local new_t = EXMBTheme.setThemeContrastTone(tn.id)
-                self.theme:setTheme(new_t)
-                self.theme:clearCache()
-                UIManager:setDirty(self, "full")
+                EXMBTheme.setThemeContrast(cp.val)
+                UIManager:setDirty(self, "ui")
             end,
         })
     end
@@ -536,6 +560,9 @@ function PSPFrontlightView:paintTo(bb, x, y)
         x1 = x, y1 = y + h - s(64), x2 = x + w, y2 = y + h,
         cb = function() UIManager:close(self) end,
     })
+
+    -- Aplicar contraste en vivo a toda la pantalla para previsualizar el ajuste al instante
+    self.theme:applyContrast(bb)
 end
 
 function PSPFrontlightView:onTap(arg, ges)
@@ -631,6 +658,7 @@ function PSPConfirmDialog:paintTo(bb, x, y)
     })
 
     self.theme:paintBottomLegend(bb, x, y, w, h, "✕ Aceptar     ○ Cancelar")
+    self.theme:applyContrast(bb)
 end
 
 function PSPConfirmDialog:onTap(arg, ges)
@@ -949,6 +977,7 @@ function PSPWallpaperPickerView:paintTo(bb, x, y)
         x1 = x, y1 = y + h - s(48), x2 = x + w, y2 = y + h,
         cb = function() UIManager:close(self) end,
     })
+    self.theme:applyContrast(bb)
 end
 
 function PSPWallpaperPickerView:onTap(arg, ges)

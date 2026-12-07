@@ -1134,7 +1134,7 @@ function XMBView:buildQuickItems()
             or "Luz apagada"
         table.insert(q, {
             title = "Brillo, calidez y contraste",
-            sub = fl_sub .. " · " .. self.theme:getLabel(),
+            sub = fl_sub .. string.format(" · Contraste %d%%", EXMBTheme.getThemeContrast()),
             action = function()
                 self.quick_open = false
                 UIManager:show(Dialogs.PSPFrontlightView:new{
@@ -1498,6 +1498,9 @@ function XMBView:paintTo(bb, x, y)
     else
         self:paintBottomControls(bb, x, y, w, h)
     end
+
+    -- 6. Aplicar curva de contraste global (0%..100%) a todo el tema KSP OS
+    self.theme:applyContrast(bb)
 end
 
 ------------------------------------------------------------------------

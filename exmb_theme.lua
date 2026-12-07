@@ -7,6 +7,7 @@ local ImageWidget = require("ui/widget/imagewidget")
 local RenderImage = require("ui/renderimage")
 local RenderText = require("ui/rendertext")
 local Screen = Device.screen
+local ffi = require("ffi")
 local util = require("util")
 
 local EXMBTheme = {}
@@ -15,6 +16,70 @@ EXMBTheme.__index = EXMBTheme
 EXMBTheme.THEME_KEY = "exmb_theme"
 EXMBTheme.CUSTOM_BG_KEY = "exmb_custom_wallpaper"
 EXMBTheme.BOOT_STYLE_KEY = "kspos_boot_style"
+EXMBTheme.CONTRAST_KEY = "kspos_theme_contrast"
+
+local contrast_lut_cache = {}
+
+function EXMBTheme.getThemeContrast()
+    local v = G_reader_settings and G_reader_settings:readSetting(EXMBTheme.CONTRAST_KEY)
+    v = tonumber(v)
+    if not v then return 50 end
+    return math.max(0, math.min(100, math.floor(v + 0.5)))
+end
+
+function EXMBTheme.setThemeContrast(val)
+    local v = math.max(0, math.min(100, math.floor((tonumber(val) or 50) + 0.5)))
+    if G_reader_settings then
+        G_reader_settings:saveSetting(EXMBTheme.CONTRAST_KEY, v)
+    end
+    return v
+end
+
+local function getContrastLUT(level)
+    if level == 50 then return nil end
+    local cached = contrast_lut_cache[level]
+    if cached then return cached end
+    local lut = ffi.new("uint8_t[256]")
+    local delta = (level - 50) / 50.0
+    local k = (delta >= 0) and (1.0 + delta * 1.40) or (1.0 + delta * 0.62)
+    for i = 0, 255 do
+        local nv = math.floor((i - 128.0) * k + 128.0 + 0.5)
+        if nv < 0 then nv = 0 elseif nv > 255 then nv = 255 end
+        lut[i] = nv
+    end
+    contrast_lut_cache[level] = lut
+    return lut
+end
+
+-- Aplica curva de contraste global (0..100, 50=normal) a TODO el tema pintado en el framebuffer BB8
+function EXMBTheme:applyContrast(bb, rx, ry, rw, rh)
+    local level = EXMBTheme.getThemeContrast()
+    if level == 50 or not bb then return end
+    local lut = getContrastLUT(level)
+    if not lut then return end
+    pcall(function()
+        if bb:getType() ~= Blitbuffer.TYPE_BB8 then return end
+        local data = bb.data
+        if not data then return end
+        local stride = tonumber(bb.stride)
+        local bw = tonumber(bb.w)
+        local bh = tonumber(bb.h)
+        local x0, y0, x1, y1 = 0, 0, bw - 1, bh - 1
+        if rx and ry and rw and rh and bb.getPhysicalRect then
+            local px, py, pw, ph = bb:getPhysicalRect(rx, ry, rw, rh)
+            x0 = math.max(0, px)
+            y0 = math.max(0, py)
+            x1 = math.min(bw - 1, px + pw - 1)
+            y1 = math.min(bh - 1, py + ph - 1)
+        end
+        for py = y0, y1 do
+            local row = data + py * stride
+            for px = x0, x1 do
+                row[px] = lut[row[px]]
+            end
+        end
+    end)
+end
 EXMBTheme.THEMES = {
     "classic", "silver", "paper",
     "horizon_dark", "horizon_silver", "horizon_paper",
