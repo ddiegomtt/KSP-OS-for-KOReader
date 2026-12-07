@@ -469,21 +469,34 @@ function XMBView:buildSettingsItems()
                 self:pushDrill("Actualización del sistema", loader(), loader)
             end,
         },
-        -- 2. Conexión USB (KindleMTP / pantalla PSP USB oficial!)
+        -- 2. Conexión USB (KindleMTP real: invoca Start USB file transfer de kindlemtp.koplugin!)
         {
             title = "Conexión USB (KindleMTP)",
-            sub = "Transferir libros/mangas por cable USB",
+            sub = "Iniciar transferencia MTP por cable USB",
             icon = "cat_usb",
             action = function()
-                local mtp = self:findMenuItemByKey("kindlemtp") or self:findMenuItemByKey("usbms")
-                if mtp and type(mtp.callback) == "function" then
-                    pcall(mtp.callback, self:makeTouchMenuProxy())
-                else
-                    UIManager:show(Dialogs.PSPUSBView:new{
-                        plugin_path = self.plugin_path,
-                        theme_id = self.theme.theme,
-                    })
+                local mtp = self:findMenuItemByKey("kindlemtp")
+                if mtp then
+                    -- kindlemtp registra Start USB file transfer en sub_item_table[1]
+                    if type(mtp.sub_item_table) == "table" and mtp.sub_item_table[1] and type(mtp.sub_item_table[1].callback) == "function" then
+                        pcall(mtp.sub_item_table[1].callback, self:makeTouchMenuProxy())
+                        return
+                    elseif type(mtp.callback) == "function" then
+                        pcall(mtp.callback, self:makeTouchMenuProxy())
+                        return
+                    end
                 end
+                local usbms = self:findMenuItemByKey("usbms")
+                if usbms and type(usbms.callback) == "function" then
+                    pcall(usbms.callback, self:makeTouchMenuProxy())
+                    return
+                end
+                UIManager:show(Dialogs.PSPUSBView:new{
+                    plugin_path = self.plugin_path,
+                    theme_id = self.theme.theme,
+                    status_text = "KindleMTP no detectado",
+                    sub_text = "Activa o instala kindlemtp.koplugin en Herramientas › Más herramientas › Administración de plugins.",
+                })
             end,
         },
         {
@@ -663,7 +676,7 @@ function XMBView:buildNetworkItems()
         })
     end
 
-    for _, key in ipairs({ "opds", "rakuyomi", "calibre", "cloud_storage", "ssh" }) do
+    for _, key in ipairs({ "kindlemtp", "opds", "rakuyomi", "calibre", "cloud_storage", "ssh" }) do
         local entry = self:findMenuItemByKey(key)
         if entry then
             for _, it in ipairs(self:convertKOReaderMenuEntries({ entry }, nil)) do
