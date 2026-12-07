@@ -25,6 +25,7 @@ KOReader es un lector muy completo, pero su interfaz es técnica y llena de list
 - **Pantallas propias del sistema:** Ficha del libro con portada real sobre sombra suave, Brillo y Calidez táctil con checkbox PSP, confirmaciones y pantalla de conexión USB (KindleMTP).
 - **Panel Lector PSP y notificaciones HUD:** barra superior y scrim translúcido inferior sobre cualquier EPUB, PDF o manga (asignable a un gesto en KOReader), más notificaciones breves en barra superior estilo PSP.
 - **Integración con plugins y menús de KOReader:** acceso directo desde el XMB a todos los ajustes nativos de KOReader, además de [Meguru](https://github.com/Craftwork2720/meguru.koplugin), [Rakuyomi](https://github.com/hanatsumi/rakuyomi), OPDS, Calibre y KindleMTP.
+- **Pantalla de reposo KSP OS (Vertical y Horizontal):** salvapantallas estilo PSP (*KSP OS · Kindle Station Portable*) prerenderizado a 16 grises E-Ink que respeta automáticamente la orientación actual del Kindle y tu tema activo (*Clásico*, *Plata* o *Papel*), activable/desactivable desde Ajustes.
 - **Actualización del sistema desde el Kindle (OTA GitHub):** pantalla de búsqueda, confirmación y barra de carga estilo *System Update* de PSP que descarga e instala el paquete directamente desde GitHub.
 
 ## Instalar

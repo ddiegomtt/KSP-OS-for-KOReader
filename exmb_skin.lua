@@ -12,8 +12,12 @@ local util = require("util")
 local EXMBTheme = require("exmb_theme")
 local Dialogs = require("exmb_dialogs")
 
+local ok_ss, Screensaver = pcall(require, "ui/screensaver")
+if not ok_ss then Screensaver = nil end
+
 local EXMBSkin = {}
 EXMBSkin.SKIN_NOTIF_KEY = "exmb_skin_notifications"
+EXMBSkin.SKIN_SLEEP_KEY = "kspos_screensaver_enabled"
 
 ------------------------------------------------------------------------
 -- 1. PSPReaderPanel (Ref Sony 06/08 Control Panel · Pantallas #05/#06/#07/#23)
@@ -284,6 +288,8 @@ EXMBSkin.PSPReaderPanel = PSPReaderPanel
 -- Reemplaza el recuadro por la franja superior translúcida prerenderizada PSP
 ------------------------------------------------------------------------
 local orig_notif_paintTo = nil
+local orig_ss_setup = nil
+local orig_ss_expects_portrait = nil
 local skin_theme = nil
 local skin_plugin_path = nil
 
@@ -294,34 +300,78 @@ function EXMBSkin.isNotificationSkinEnabled()
     return v == true
 end
 
+function EXMBSkin.isScreensaverEnabled()
+    if not G_reader_settings then return true end
+    local v = G_reader_settings:readSetting(EXMBSkin.SKIN_SLEEP_KEY)
+    if v == nil then return true end
+    return v == true
+end
+
+function EXMBSkin.getSleepScreenFile()
+    if not skin_plugin_path then return nil end
+    local orient = (Screen:getWidth() > Screen:getHeight()) and "landscape" or "portrait"
+    local th = EXMBTheme.getSavedTheme()
+    local f = skin_plugin_path .. "/assets/screensaver/sleep_" .. th .. "_" .. orient .. ".png"
+    if util.fileExists(f) then return f end
+    local fallback = skin_plugin_path .. "/assets/screensaver/sleep_classic_" .. orient .. ".png"
+    if util.fileExists(fallback) then return fallback end
+    return nil
+end
+
 function EXMBSkin.install(plugin_path)
     skin_plugin_path = plugin_path
-    if orig_notif_paintTo then return end
-    if type(Notification.paintTo) ~= "function" then return end
 
-    orig_notif_paintTo = Notification.paintTo
-
-    Notification.paintTo = function(self, bb, x, y)
-        if not EXMBSkin.isNotificationSkinEnabled() or not skin_plugin_path then
-            return orig_notif_paintTo(self, bb, x, y)
+    -- A. Hook reversible para Notification (barra superior translúcida PSP)
+    if not orig_notif_paintTo and type(Notification.paintTo) == "function" then
+        orig_notif_paintTo = Notification.paintTo
+        Notification.paintTo = function(self, bb, x, y)
+            if not EXMBSkin.isNotificationSkinEnabled() or not skin_plugin_path then
+                return orig_notif_paintTo(self, bb, x, y)
+            end
+            local ok = pcall(function()
+                local saved_theme = EXMBTheme.getSavedTheme()
+                if not skin_theme then
+                    skin_theme = EXMBTheme:new(skin_plugin_path, saved_theme)
+                else
+                    skin_theme:setTheme(saved_theme)
+                end
+                local w = Screen:getWidth()
+                local bar_h = skin_theme:paintTopStrip(bb, 0, 0, w, tostring(self.text or ""), nil)
+                if self.frame then
+                    self.frame.dimen = Geom:new{ x = 0, y = 0, w = w, h = bar_h + Screen:scaleBySize(12) }
+                end
+            end)
+            if not ok then
+                return orig_notif_paintTo(self, bb, x, y)
+            end
         end
+    end
 
-        local ok = pcall(function()
-            local saved_theme = EXMBTheme.getSavedTheme()
-            if not skin_theme then
-                skin_theme = EXMBTheme:new(skin_plugin_path, saved_theme)
-            else
-                skin_theme:setTheme(saved_theme)
+    -- B. Hook reversible para Pantalla de Reposo KSP OS (Vertical y Horizontal nativo!)
+    if Screensaver and not orig_ss_setup and type(Screensaver.setup) == "function" then
+        orig_ss_setup = Screensaver.setup
+        Screensaver.setup = function(self, event, event_message)
+            orig_ss_setup(self, event, event_message)
+            if EXMBSkin.isScreensaverEnabled() then
+                local img = EXMBSkin.getSleepScreenFile()
+                if img then
+                    self.screensaver_type = "random_image"
+                    self.image_file = img
+                    self.image = nil
+                    self.screensaver_background = (EXMBTheme.getSavedTheme() == "paper") and "white" or "black"
+                end
             end
-            local w = Screen:getWidth()
-            local bar_h = skin_theme:paintTopStrip(bb, 0, 0, w, tostring(self.text or ""), nil)
-            if self.frame then
-                self.frame.dimen = Geom:new{ x = 0, y = 0, w = w, h = bar_h + Screen:scaleBySize(12) }
-            end
-        end)
+        end
+    end
 
-        if not ok then
-            return orig_notif_paintTo(self, bb, x, y)
+    if Screensaver and not orig_ss_expects_portrait and type(Screensaver.modeExpectsPortrait) == "function" then
+        orig_ss_expects_portrait = Screensaver.modeExpectsPortrait
+        Screensaver.modeExpectsPortrait = function(self)
+            -- Respetar tanto Vertical como Horizontal cuando la pantalla de reposo KSP OS está activa
+            if EXMBSkin.isScreensaverEnabled() and EXMBSkin.getSleepScreenFile() then
+                return false
+            end
+            return orig_ss_expects_portrait(self)
         end
     end
 end

@@ -455,6 +455,7 @@ end
 function XMBView:buildSettingsItems()
     local is_autostart = G_reader_settings:isTrue(EXMB_AUTOSTART_KEY)
     local notif_skin = EXMBSkin.isNotificationSkinEnabled()
+    local sleep_skin = EXMBSkin.isScreensaverEnabled()
     local repo = EXMBUpdater.getRepo()
 
     local items = {
@@ -525,6 +526,16 @@ function XMBView:buildSettingsItems()
             icon = "sub_setting",
             action = function()
                 G_reader_settings:saveSetting(EXMB_AUTOSTART_KEY, not is_autostart)
+                self.categories[1].items = self:buildSettingsItems()
+                self:triggerRefresh()
+            end,
+        },
+        {
+            title = "Pantalla de reposo KSP OS",
+            sub = sleep_skin and "● Activada (Vertical y Horizontal PSP)" or "○ Desactivada (salvapantallas de KOReader)",
+            icon = "sub_setting",
+            action = function()
+                G_reader_settings:saveSetting(EXMBSkin.SKIN_SLEEP_KEY, not sleep_skin)
                 self.categories[1].items = self:buildSettingsItems()
                 self:triggerRefresh()
             end,

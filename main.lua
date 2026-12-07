@@ -146,6 +146,17 @@ function EXMB:addToMainMenu(menu_items)
     })
 
     table.insert(sub, {
+        text = _("Pantalla de reposo KSP OS (Vertical/Horizontal)"),
+        checked_func = function()
+            return EXMBSkin.isScreensaverEnabled()
+        end,
+        callback = function()
+            local nxt = not EXMBSkin.isScreensaverEnabled()
+            G_reader_settings:saveSetting(EXMBSkin.SKIN_SLEEP_KEY, nxt)
+        end,
+    })
+
+    table.insert(sub, {
         text = _("Notificaciones en barra superior PSP"),
         checked_func = function()
             return EXMBSkin.isNotificationSkinEnabled()
