@@ -22,8 +22,8 @@ if not ok_nm then NetworkMgr = nil end
 local EXMBTheme = require("exmb_theme")
 
 local EXMBUpdater = {}
-EXMBUpdater.VERSION = "1.1.0"
-EXMBUpdater.REPO_KEY = "exmb_github_repo"
+EXMBUpdater.VERSION = "1.1.1"
+EXMBUpdater.REPO_KEY = "kspos_github_repo"
 EXMBUpdater.DEFAULT_REPO = "ddiegomtt/KSP-OS-for-KOReader"
 
 ------------------------------------------------------------------------
@@ -47,11 +47,14 @@ function EXMBUpdater.isNewerVersion(remote_tag, local_ver)
 end
 
 function EXMBUpdater.getRepo()
-    local repo = G_reader_settings and G_reader_settings:readSetting(EXMBUpdater.REPO_KEY) or EXMBUpdater.DEFAULT_REPO
-    if type(repo) ~= "string" then return "" end
+    local saved = G_reader_settings and G_reader_settings:readSetting(EXMBUpdater.REPO_KEY)
+    local repo = (type(saved) == "string" and saved:match("%S")) and saved or EXMBUpdater.DEFAULT_REPO
     -- Acepta tanto "usuario/repo" como "https://github.com/usuario/repo"
     repo = repo:gsub("^%s+", ""):gsub("%s+$", "")
     repo = repo:gsub("^https?://github%.com/", ""):gsub("%.git$", ""):gsub("/+$", "")
+    if repo == "" or not repo:find("/") then
+        return EXMBUpdater.DEFAULT_REPO
+    end
     return repo
 end
 
