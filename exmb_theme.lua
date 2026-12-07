@@ -121,15 +121,10 @@ function EXMBTheme.applyBootStyle(plugin_path, style_id)
         G_reader_settings:saveSetting(EXMBTheme.BOOT_STYLE_KEY, style_id)
     end
     if plugin_path then
-        local src1 = plugin_path .. "/assets/boot/boot_" .. style_id .. "_1.png"
-        local src2 = plugin_path .. "/assets/boot/boot_" .. style_id .. "_2.png"
-        if util.fileExists(src1) then
-            copyBinaryFile(src1, plugin_path .. "/assets/boot/boot_ksp_1.png")
-            copyBinaryFile(src1, "/mnt/us/koreader/boot_ksp_1.png")
-        end
-        if util.fileExists(src2) then
-            copyBinaryFile(src2, plugin_path .. "/assets/boot/boot_ksp_2.png")
-            copyBinaryFile(src2, "/mnt/us/koreader/boot_ksp_2.png")
+        local src = plugin_path .. "/assets/boot/boot_" .. style_id .. ".png"
+        if util.fileExists(src) then
+            copyBinaryFile(src, plugin_path .. "/assets/boot/boot_ksp.png")
+            copyBinaryFile(src, "/mnt/us/koreader/boot_ksp.png")
         end
     end
     return style_id
