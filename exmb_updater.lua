@@ -22,7 +22,7 @@ if not ok_nm then NetworkMgr = nil end
 local EXMBTheme = require("exmb_theme")
 
 local EXMBUpdater = {}
-EXMBUpdater.VERSION = "1.0.2"
+EXMBUpdater.VERSION = "1.1.0"
 EXMBUpdater.REPO_KEY = "exmb_github_repo"
 EXMBUpdater.DEFAULT_REPO = "ddiegomtt/KSP-OS-for-KOReader"
 
@@ -351,11 +351,11 @@ function PSPUpdateWizardView:runDownloadAndInstall()
         return
     end
 
-    -- Fase 2: Instalación con libarchive FFI (extracción segura dentro de exmb.koplugin)
+    -- Fase 2: Instalación con libarchive FFI (extracción segura dentro de kspos.koplugin)
     self.state = "installing"
     self.progress = 0.76
     self.status_title = "Instalando actualización v" .. tostring(self.release.version) .. "…"
-    self.status_sub = "Extrayendo archivos en exmb.koplugin…"
+    self.status_sub = "Extrayendo archivos en kspos.koplugin…"
     self:repaintNow()
 
     local arc = Archiver.Reader:new()
@@ -368,14 +368,16 @@ function PSPUpdateWizardView:runDownloadAndInstall()
         return
     end
 
-    -- Recolectar entradas válidas y detectar prefijo (raíz del repo o carpeta exmb.koplugin/)
+    -- Recolectar entradas válidas y detectar prefijo (raíz del repo, kspos.koplugin/ o exmb.koplugin/)
     local entries = {}
-    local has_plugin_subdir = false
+    local plugin_subdir_pattern = nil
     for entry in arc:iterate() do
         if entry.mode == "file" and type(entry.path) == "string" then
             local norm = entry.path:gsub("\\", "/")
-            if norm:find("exmb%.koplugin/") then
-                has_plugin_subdir = true
+            if norm:find("kspos%.koplugin/") then
+                plugin_subdir_pattern = "kspos%.koplugin/(.+)$"
+            elseif not plugin_subdir_pattern and norm:find("exmb%.koplugin/") then
+                plugin_subdir_pattern = "exmb%.koplugin/(.+)$"
             end
             table.insert(entries, { index = entry.index, path = norm })
         end
@@ -387,12 +389,11 @@ function PSPUpdateWizardView:runDownloadAndInstall()
 
     for i, item in ipairs(entries) do
         local rel_path = nil
-        if has_plugin_subdir then
-            rel_path = item.path:match("exmb%.koplugin/(.+)$")
+        if plugin_subdir_pattern then
+            rel_path = item.path:match(plugin_subdir_pattern)
         else
             -- Quitar el primer directorio contenedor que añade GitHub zipball (repo-tag/...)
             local stripped = item.path:match("^[^/]+/(.+)$") or item.path
-            -- Solo aceptar archivos propios del plugin (evitar README/git basura externa si la hubiera)
             if stripped:match("%.lua$") or stripped:match("^assets/") or stripped == "README.md" then
                 rel_path = stripped
             end
@@ -422,7 +423,7 @@ function PSPUpdateWizardView:runDownloadAndInstall()
     if extracted == 0 then
         self.state = "error"
         self.status_title = "No se encontraron archivos del plugin"
-        self.status_sub = "El .zip del repositorio debe contener main.lua o la carpeta exmb.koplugin/."
+        self.status_sub = "El .zip del repositorio debe contener main.lua o la carpeta kspos.koplugin/."
         self:repaintNow()
         return
     end

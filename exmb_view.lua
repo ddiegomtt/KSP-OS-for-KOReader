@@ -162,7 +162,7 @@ function XMBView:convertKOReaderMenuEntries(entries, back_label)
                 title = entry.text
             end
 
-            if title and title ~= "" and title ~= "e-XMB (PSP)" then
+            if title and title ~= "" and title ~= "e-XMB (PSP)" and title ~= "KSP OS" then
                 local enabled = true
                 if type(entry.enabled_func) == "function" then
                     local ok_e, en = pcall(entry.enabled_func)
@@ -520,7 +520,7 @@ function XMBView:buildSettingsItems()
             end,
         },
         {
-            title = "Abrir e-XMB al iniciar KOReader",
+            title = "Abrir KSP OS al iniciar KOReader",
             sub = is_autostart and "● Activado" or "○ Desactivado",
             icon = "sub_setting",
             action = function()
@@ -582,7 +582,7 @@ function XMBView:buildSettingsItems()
 
     table.insert(items, {
         title = "Volver al explorador nativo de KOReader",
-        sub = "Cerrar vista e-XMB",
+        sub = "Cerrar vista KSP OS",
         icon = "sub_back",
         action = function()
             if self.onCloseXMB then self.onCloseXMB() end
@@ -612,7 +612,7 @@ end
 function XMBView:buildNetworkItems()
     local items = {
         {
-            title = "Buscar actualización de e-XMB (GitHub)",
+            title = "Buscar actualización de KSP OS (GitHub)",
             sub = "Versión instalada v" .. EXMBUpdater.VERSION,
             icon = "cat_network",
             action = function()
@@ -933,7 +933,7 @@ function XMBView:buildQuickItems()
     })
 
     table.insert(q, {
-        title = "Actualizar e-XMB",
+        title = "Actualizar KSP OS",
         sub = "GitHub · v" .. EXMBUpdater.VERSION,
         action = function()
             self.quick_open = false

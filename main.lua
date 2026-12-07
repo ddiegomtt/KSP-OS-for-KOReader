@@ -15,7 +15,7 @@ local EXMB_AUTOSTART_KEY = "exmb_autostart"
 local autostart_done = false
 
 local EXMB = WidgetContainer:extend{
-    name = "exmb",
+    name = "kspos",
     is_doc_only = false,
 }
 
@@ -23,25 +23,25 @@ function EXMB:onDispatcherRegisterActions()
     Dispatcher:registerAction("exmb_open", {
         category = "none",
         event = "OpenEXMB",
-        title = _("Abrir interfaz e-XMB (PSP)"),
+        title = _("Abrir KSP OS (PSP XMB)"),
         general = true,
     })
     Dispatcher:registerAction("exmb_reader_panel", {
         category = "none",
         event = "OpenEXMBReaderPanel",
-        title = _("Abrir panel lector e-XMB (PSP)"),
+        title = _("Abrir panel lector KSP OS"),
         reader = true,
     })
     Dispatcher:registerAction("exmb_frontlight", {
         category = "none",
         event = "OpenEXMBFrontlight",
-        title = _("Brillo y calidez e-XMB (PSP)"),
+        title = _("Brillo y calidez KSP OS"),
         general = true,
     })
     Dispatcher:registerAction("exmb_update", {
         category = "none",
         event = "CheckEXMBUpdate",
-        title = _("Actualización del sistema e-XMB (GitHub)"),
+        title = _("Actualización del sistema KSP OS (GitHub)"),
         general = true,
     })
 end
@@ -87,7 +87,7 @@ end
 function EXMB:addToMainMenu(menu_items)
     local sub = {
         {
-            text = _("Abrir interfaz e-XMB"),
+            text = _("Abrir KSP OS"),
             callback = function()
                 self:showXMB()
             end,
@@ -157,7 +157,7 @@ function EXMB:addToMainMenu(menu_items)
     })
 
     table.insert(sub, {
-        text = _("Abrir e-XMB al iniciar KOReader"),
+        text = _("Abrir KSP OS al iniciar KOReader"),
         checked_func = function()
             return G_reader_settings:isTrue(EXMB_AUTOSTART_KEY)
         end,
@@ -167,8 +167,8 @@ function EXMB:addToMainMenu(menu_items)
         end,
     })
 
-    menu_items.exmb_menu = {
-        text = _("e-XMB (PSP)"),
+    menu_items.kspos_menu = {
+        text = _("KSP OS"),
         sorting_hint = "tools",
         sub_item_table = sub,
     }

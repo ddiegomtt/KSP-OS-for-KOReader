@@ -12,7 +12,7 @@ Hecha para el **Kindle Paperwhite de 12.ª generación / Paperwhite 6** (7", 127
 
 ## ¿Para qué sirve?
 
-KOReader es un lector muy completo, pero su interfaz es técnica y llena de listas. **KSP OS** es un plugin (`exmb.koplugin`) que reemplaza la pantalla principal y añade controles rápidos inspirados en la **Cross Media Bar (XMB)** de PlayStation Portable, sin quitar nada de lo que KOReader ya hace: tus libros, mangas, ajustes y plugins siguen funcionando igual.
+KOReader es un lector muy completo, pero su interfaz es técnica y llena de listas. **KSP OS** es un plugin (`kspos.koplugin`) que reemplaza la pantalla principal y añade controles rápidos inspirados en la **Cross Media Bar (XMB)** de PlayStation Portable, sin quitar nada de lo que KOReader ya hace: tus libros, mangas, ajustes y plugins siguen funcionando igual.
 
 ## Qué incluye
 
@@ -29,9 +29,9 @@ KOReader es un lector muy completo, pero su interfaz es técnica y llena de list
 
 ## Instalar
 
-1. Descarga `KSP-OS-exmb.koplugin-vX.Y.Z.zip` desde [Releases](https://github.com/ddiegomtt/KSP-OS-for-KOReader/releases).
-2. Copia la carpeta `exmb.koplugin` dentro de `koreader/plugins/` en tu Kindle.
-3. Reinicia KOReader y entra en **Herramientas › e-XMB (PSP) › Abrir interfaz e-XMB** *(puedes activar «Abrir al iniciar KOReader» desde el mismo menú o desde Ajustes del XMB)*.
+1. Descarga `KSP-OS-vX.Y.Z.zip` desde [Releases](https://github.com/ddiegomtt/KSP-OS-for-KOReader/releases).
+2. Copia la carpeta `kspos.koplugin` dentro de `koreader/plugins/` en tu Kindle *(si tenías la versión anterior `exmb.koplugin`, bórrala para no duplicar el plugin)*.
+3. Reinicia KOReader y entra en **Herramientas › KSP OS › Abrir KSP OS** *(puedes activar «Abrir KSP OS al iniciar KOReader» desde el mismo menú o desde Ajustes del XMB)*.
 
 ## Actualizar desde el Kindle
 
@@ -51,7 +51,7 @@ El Kindle consulta el último **Release** de `ddiegomtt/KSP-OS-for-KOReader`.
    git tag v1.0.1
    git push origin main --tags
    ```
-3. GitHub Actions (`.github/workflows/release.yml`) empaqueta automáticamente `KSP-OS-exmb.koplugin-vX.Y.Z.zip` con la carpeta `exmb.koplugin/` dentro y publica el Release.
+3. GitHub Actions (`.github/workflows/release.yml`) empaqueta automáticamente `KSP-OS-vX.Y.Z.zip` con la carpeta `kspos.koplugin/` dentro y publica el Release.
 
 ## Créditos e inspiración
 
