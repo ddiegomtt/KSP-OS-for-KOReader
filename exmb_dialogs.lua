@@ -658,4 +658,225 @@ end
 
 Dialogs.PSPUSBView = PSPUSBView
 
+------------------------------------------------------------------------
+-- 5. PSPWallpaperPickerView (Selector de fondo de pantalla y tema PSP)
+------------------------------------------------------------------------
+local PSPWallpaperPickerView = InputContainer:extend{
+    plugin_path = nil,
+    theme_id = nil,
+    onApplied = nil,
+    covers_fullscreen = true,
+}
+
+function PSPWallpaperPickerView:init()
+    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
+    self.theme = EXMBTheme:new(self.plugin_path, self.theme_id)
+    self.entries = self:buildEntries()
+    self.focus_idx = 1
+    self.scroll_offset = 0
+    self.hits = {}
+
+    local cur_wp = EXMBTheme.getCustomWallpaper()
+    for i, e in ipairs(self.entries) do
+        if cur_wp ~= "" and e.custom_path == cur_wp then
+            self.focus_idx = i
+            break
+        elseif cur_wp == "" and e.theme_preset == self.theme.theme then
+            self.focus_idx = i
+            break
+        end
+    end
+
+    self.ges_events = {
+        Tap   = { GestureRange:new{ ges = "tap",   range = self.dimen } },
+        Swipe = { GestureRange:new{ ges = "swipe", range = self.dimen } },
+    }
+end
+
+function PSPWallpaperPickerView:buildEntries()
+    local list = {
+        {
+            title = "Onda PSP Clásico Oscuro",
+            sub = "Tema oscuro calibrado a 16 grises E-Ink (sin degradados)",
+            theme_preset = "classic",
+            custom_path = "",
+            icon = "cat_manga",
+        },
+        {
+            title = "Onda PSP Plata Oficial",
+            sub = "Tema plata estilo PSP oficial (16 grises E-Ink)",
+            theme_preset = "silver",
+            custom_path = "",
+            icon = "cat_manga",
+        },
+        {
+            title = "Onda Papel E-Ink Claro",
+            sub = "Fondo claro minimalista con iconos oscuros",
+            theme_preset = "paper",
+            custom_path = "",
+            icon = "cat_manga",
+        },
+    }
+
+    -- Buscar imágenes personalizadas en carpetas comunes del Kindle
+    local search_dirs = {
+        "/mnt/us/wallpapers",
+        "/mnt/us/Pictures",
+        "/mnt/us/koreader/backgrounds",
+        "/mnt/us/koreader/screensavers",
+        self.plugin_path .. "/assets/bg/custom",
+    }
+    local seen = {}
+    local img_exts = { png = true, jpg = true, jpeg = true, bmp = true }
+
+    for _, dir in ipairs(search_dirs) do
+        if lfs.attributes(dir, "mode") == "directory" then
+            local names = {}
+            for name in lfs.dir(dir) do
+                if name ~= "." and name ~= ".." and name:sub(1, 1) ~= "." then
+                    local ext = name:match("%.([^%.]+)$")
+                    if ext and img_exts[ext:lower()] then
+                        table.insert(names, name)
+                    end
+                end
+            end
+            table.sort(names, function(a, b) return a:lower() < b:lower() end)
+            for _, name in ipairs(names) do
+                local full = dir .. "/" .. name
+                if not seen[full] then
+                    seen[full] = true
+                    table.insert(list, {
+                        title = name:gsub("%.[^%.]+$", ""),
+                        sub = "Imagen propia · " .. dir,
+                        custom_path = full,
+                        icon = "sub_folder",
+                    })
+                end
+            end
+        end
+    end
+
+    return list
+end
+
+function PSPWallpaperPickerView:applyEntry(entry)
+    if not entry then return end
+    if entry.theme_preset then
+        if G_reader_settings then
+            G_reader_settings:saveSetting(EXMBTheme.THEME_KEY, entry.theme_preset)
+        end
+        EXMBTheme.setCustomWallpaper("")
+        self.theme:setTheme(entry.theme_preset)
+    elseif entry.custom_path and entry.custom_path ~= "" then
+        EXMBTheme.setCustomWallpaper(entry.custom_path)
+        self.theme:clearCache()
+    end
+    if self.onApplied then
+        self.onApplied(self.theme.theme)
+    end
+    UIManager:setDirty(self, "full")
+end
+
+function PSPWallpaperPickerView:onCloseWidget()
+    if self.theme then self.theme:free() end
+end
+
+function PSPWallpaperPickerView:paintTo(bb, x, y)
+    local w, h = self.dimen.w, self.dimen.h
+    local s = function(px) return Screen:scaleBySize(px) end
+    local c = self.theme:getColors()
+    local f = self.theme:getFonts(w, h)
+    self.hits = {}
+
+    self.theme:paintWave(bb, x, y, w, h)
+    local top_h = self.theme:paintTopStrip(bb, x, y, w, "Fondo de pantalla · KSP OS", nil)
+
+    local pad = s(34)
+    local cur_wp = EXMBTheme.getCustomWallpaper()
+    local list_top = y + top_h + s(32)
+    local list_bot = y + h - s(92)
+    local row_h = s(68)
+    local max_vis = math.max(3, math.floor((list_bot - list_top) / row_h))
+
+    if self.focus_idx <= self.scroll_offset then
+        self.scroll_offset = math.max(0, self.focus_idx - 1)
+    elseif self.focus_idx > self.scroll_offset + max_vis then
+        self.scroll_offset = self.focus_idx - max_vis
+    end
+
+    for vis = 1, max_vis do
+        local idx = self.scroll_offset + vis
+        local e = self.entries[idx]
+        if not e then break end
+
+        local ry = list_top + (vis - 1) * row_h + s(26)
+        local is_active = (idx == self.focus_idx)
+        local is_selected = (cur_wp ~= "" and e.custom_path == cur_wp)
+            or (cur_wp == "" and e.theme_preset == self.theme.theme)
+
+        if is_active then
+            self.theme:paintSublevelTriangle(bb, x + pad - s(16), ry - s(4))
+        end
+        self.theme:paintIcon(bb, x + pad + s(16), ry - s(2), s(34), e.icon, is_active)
+
+        local tx = x + pad + s(48)
+        local max_tw = w - tx - pad
+        local title_txt = (is_selected and "● " or "") .. e.title
+        self.theme:paintText(bb, tx, ry - s(6), is_active and f.title or f.item, title_txt, is_active and c.fg or c.dim, max_tw, c.shadow)
+
+        if is_active then
+            bb:paintRect(tx, ry + s(3), max_tw, math.max(2, s(2)), c.line)
+        end
+        self.theme:paintText(bb, tx, ry + s(22), f.small, e.sub, is_active and c.sub or c.dim, max_tw, c.shadow)
+
+        table.insert(self.hits, {
+            x1 = x, y1 = ry - s(30), x2 = x + w, y2 = ry + s(34),
+            cb = function()
+                self.focus_idx = idx
+                self:applyEntry(e)
+            end,
+        })
+    end
+
+    -- Nota discreta para añadir imágenes propias
+    local hint = "Añade fondos .png/.jpg en /mnt/us/wallpapers para verlos aquí"
+    local hw = RenderText:sizeUtf8Text(0, w - s(32), f.small, hint, true).x
+    self.theme:paintText(bb, x + math.floor((w - hw) / 2), y + h - s(56), f.small, hint, c.sub, w - s(32), c.shadow)
+
+    self.theme:paintBottomLegend(bb, x, y, w, h, "✕ Toca un fondo para aplicarlo     ○ Volver")
+    table.insert(self.hits, {
+        x1 = x, y1 = y + h - s(48), x2 = x + w, y2 = y + h,
+        cb = function() UIManager:close(self) end,
+    })
+end
+
+function PSPWallpaperPickerView:onTap(arg, ges)
+    local tx, ty = ges.pos.x, ges.pos.y
+    for _, h in ipairs(self.hits) do
+        if tx >= h.x1 and tx <= h.x2 and ty >= h.y1 and ty <= h.y2 then
+            if h.cb then h.cb() end
+            return true
+        end
+    end
+    return true
+end
+
+function PSPWallpaperPickerView:onSwipe(arg, ges)
+    if ges.direction == "east" then
+        UIManager:close(self)
+        return true
+    elseif ges.direction == "north" and self.focus_idx < #self.entries then
+        self.focus_idx = self.focus_idx + 1
+        UIManager:setDirty(self, "ui")
+        return true
+    elseif ges.direction == "south" and self.focus_idx > 1 then
+        self.focus_idx = self.focus_idx - 1
+        UIManager:setDirty(self, "ui")
+        return true
+    end
+    return false
+end
+
+Dialogs.PSPWallpaperPickerView = PSPWallpaperPickerView
+
 return Dialogs

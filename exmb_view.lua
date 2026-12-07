@@ -34,6 +34,12 @@ local MANGA_EXTS = {
     cbz = true, cbr = true, cb7 = true, cbt = true, pdf = true, meguru = true,
 }
 
+local ALL_EXTS = {
+    epub = true, pdf = true, mobi = true, azw3 = true,
+    fb2 = true, djvu = true, txt = true, rtf = true, html = true,
+    cbz = true, cbr = true, cb7 = true, cbt = true, meguru = true,
+}
+
 local function firstExistingDir(candidates)
     for _, dir in ipairs(candidates) do
         if dir and lfs.attributes(dir, "mode") == "directory" then
@@ -470,10 +476,21 @@ function XMBView:buildSettingsItems()
             end,
         },
         {
-            title = "Tema visual e-XMB",
-            sub = self.theme:getLabel() .. " (toca para cambiar)",
+            title = "Fondo de pantalla y tema",
+            sub = (EXMBTheme.getCustomWallpaper() ~= "")
+                and "Imagen personalizada (toca para cambiar)"
+                or (self.theme:getLabel() .. " (toca para elegir fondo)"),
+            icon = "cat_manga",
+            action = function()
+                self:openWallpaperPicker()
+            end,
+        },
+        {
+            title = "Cambiar tema rápido",
+            sub = self.theme:getLabel() .. " (Clásico · Plata · Papel)",
             icon = "sub_setting",
             action = function()
+                EXMBTheme.setCustomWallpaper("")
                 local nxt = EXMBTheme.cycleTheme(self.theme.theme)
                 self.theme:setTheme(nxt)
                 self.categories[1].items = self:buildSettingsItems()
@@ -640,18 +657,81 @@ function XMBView:buildNetworkItems()
     return items
 end
 
+function XMBView:buildUnifiedLibraryItems()
+    local seen = {}
+    local folders, files = {}, {}
+
+    local function collectDir(dir_path, exts, tag_label)
+        if not dir_path or lfs.attributes(dir_path, "mode") ~= "directory" then return end
+        for name in lfs.dir(dir_path) do
+            if name ~= "." and name ~= ".." and name:sub(1, 1) ~= "." and not name:match("%.sdr$") then
+                local full = dir_path .. "/" .. name
+                if not seen[full] then
+                    seen[full] = true
+                    local mode = lfs.attributes(full, "mode")
+                    if mode == "directory" then
+                        table.insert(folders, {
+                            title = name,
+                            sub = tag_label and ("Carpeta · " .. tag_label) or "Carpeta",
+                            icon = "sub_folder",
+                            action = function()
+                                local loader = function()
+                                    return self:scanFolder(full, ALL_EXTS, true)
+                                end
+                                self:pushDrill(name, loader(), loader)
+                            end,
+                        })
+                    elseif mode == "file" then
+                        local ext = name:match("%.([^%.]+)$")
+                        if ext and exts[ext:lower()] then
+                            table.insert(files, {
+                                title = name:gsub("%.[^%.]+$", ""),
+                                sub = self:readProgressText(full),
+                                icon = "sub_book",
+                                filepath = full,
+                            })
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    collectDir(self.books_dir, ALL_EXTS, "Libros")
+    if self.manga_dir ~= self.books_dir then
+        collectDir(self.manga_dir, ALL_EXTS, "Manga")
+    end
+
+    table.sort(folders, function(a, b) return a.title:lower() < b.title:lower() end)
+    table.sort(files, function(a, b) return a.title:lower() < b.title:lower() end)
+
+    local items = {}
+    for _, f in ipairs(folders) do table.insert(items, f) end
+    for _, f in ipairs(files) do table.insert(items, f) end
+
+    if #items == 0 then
+        table.insert(items, {
+            title = "Biblioteca vacía",
+            sub = "Copia libros o mangas en Books / Mangas",
+            icon = "sub_folder",
+        })
+    end
+    return items
+end
+
 function XMBView:buildCategories()
     local home_dir = G_reader_settings:readSetting("home_dir") or "/mnt/us/documents"
     self.books_dir = firstExistingDir({ "/mnt/us/Books", home_dir .. "/Books", home_dir, "/mnt/us/documents" })
     self.manga_dir = firstExistingDir({ "/mnt/us/Mangas", "/mnt/us/Manga", home_dir .. "/Mangas", home_dir .. "/Manga", home_dir })
 
     self.categories = {
-        { id = "settings",    label = "Ajustes",     icon = "cat_settings",    items = self:buildSettingsItems(), refresh_fn = function() return self:buildSettingsItems() end },
-        { id = "reading",     label = "Leyendo",     icon = "cat_reading",     items = self:getRecentBooks(),     refresh_fn = function() return self:getRecentBooks() end },
-        { id = "library",     label = "Biblioteca",  icon = "cat_library",     items = self:scanFolder(self.books_dir, BOOK_EXTS, false) },
+        { id = "settings",    label = "Ajustes",     icon = "cat_settings",    items = self:buildSettingsItems(),          refresh_fn = function() return self:buildSettingsItems() end },
+        { id = "reading",     label = "Leyendo",     icon = "cat_reading",     items = self:getRecentBooks(),              refresh_fn = function() return self:getRecentBooks() end },
+        { id = "library",     label = "Biblioteca",  icon = "cat_library",     items = self:buildUnifiedLibraryItems(),    refresh_fn = function() return self:buildUnifiedLibraryItems() end },
+        { id = "books",       label = "Libros",      icon = "cat_books",       items = self:scanFolder(self.books_dir, BOOK_EXTS, false), refresh_fn = function() return self:scanFolder(self.books_dir, BOOK_EXTS, false) end },
         { id = "manga",       label = "Manga",       icon = "cat_manga",       items = self:buildMangaItems(self.manga_dir), refresh_fn = function() return self:buildMangaItems(self.manga_dir) end },
-        { id = "collections", label = "Colecciones", icon = "cat_collections", items = self:getCollections(),     refresh_fn = function() return self:getCollections() end },
-        { id = "network",     label = "Red",         icon = "cat_network",     items = self:buildNetworkItems(),  refresh_fn = function() return self:buildNetworkItems() end },
+        { id = "collections", label = "Colecciones", icon = "cat_collections", items = self:getCollections(),              refresh_fn = function() return self:getCollections() end },
+        { id = "network",     label = "Red",         icon = "cat_network",     items = self:buildNetworkItems(),           refresh_fn = function() return self:buildNetworkItems() end },
     }
 end
 
@@ -821,13 +901,11 @@ function XMBView:buildQuickItems()
     })
 
     table.insert(q, {
-        title = "Tema e-XMB",
-        sub = self.theme:getLabel(),
+        title = "Fondo de pantalla",
+        sub = (EXMBTheme.getCustomWallpaper() ~= "") and "Personalizado" or self.theme:getLabel(),
         action = function()
-            local nxt = EXMBTheme.cycleTheme(self.theme.theme)
-            self.theme:setTheme(nxt)
-            self.categories[1].items = self:buildSettingsItems()
-            UIManager:setDirty(self, "full")
+            self.quick_open = false
+            self:openWallpaperPicker()
         end,
     })
 
@@ -886,23 +964,59 @@ function XMBView:buildQuickItems()
     return q
 end
 
-function XMBView:paintQuickButton(bb, x, y, w, h)
+function XMBView:openWallpaperPicker()
+    UIManager:show(Dialogs.PSPWallpaperPickerView:new{
+        plugin_path = self.plugin_path,
+        theme_id = self.theme.theme,
+        onApplied = function(new_theme)
+            self.theme:setTheme(new_theme)
+            self.theme:clearCache()
+            self.categories[1].items = self:buildSettingsItems()
+            UIManager:setDirty(self, "full")
+        end,
+    })
+end
+
+function XMBView:paintBottomControls(bb, x, y, w, h)
     local s = function(px) return Screen:scaleBySize(px) end
     local c = self.theme:getColors()
     local f = self.theme:getFonts(w, h)
-    local label = "△ Opciones"
-    local lw = RenderText:sizeUtf8Text(0, w, f.sub, label, true).x
-    local margin_r = math.floor(w * 0.028)
-    local margin_b = math.floor(h * 0.028)
-    local bx = x + w - lw - margin_r
+    local margin_x = math.floor(w * 0.032)
+    local margin_b = math.floor(h * 0.026)
     local by = y + h - margin_b
 
-    -- Leyenda discreta oficial PSP sin caja pesada
-    self.theme:paintText(bb, bx, by, f.sub, label, c.fg, nil, c.shadow)
+    -- 1. Botón inferior izquierdo: ○ Salir (cierra el plugin y vuelve a KOReader nativo)
+    local exit_lbl = "○ Salir"
+    local exit_w = RenderText:sizeUtf8Text(0, w, f.sub, exit_lbl, true).x
+    local exit_x = x + margin_x
+    self.theme:paintText(bb, exit_x, by, f.sub, exit_lbl, c.fg, nil, c.shadow)
+    self.hit_exit_btn = {
+        x1 = x,
+        y1 = by - s(40),
+        x2 = exit_x + exit_w + s(28),
+        y2 = y + h,
+    }
 
+    -- 2. Botón inferior central: □ Fondo (selector de fondo de pantalla y tema PSP)
+    local bg_lbl = "□ Fondo"
+    local bg_w = RenderText:sizeUtf8Text(0, w, f.sub, bg_lbl, true).x
+    local bg_x = x + math.floor((w - bg_w) / 2)
+    self.theme:paintText(bb, bg_x, by, f.sub, bg_lbl, c.fg, nil, c.shadow)
+    self.hit_bg_btn = {
+        x1 = bg_x - s(28),
+        y1 = by - s(40),
+        x2 = bg_x + bg_w + s(28),
+        y2 = y + h,
+    }
+
+    -- 3. Botón inferior derecho: △ Opciones (panel lateral rápido oficial PSP)
+    local opt_lbl = "△ Opciones"
+    local opt_w = RenderText:sizeUtf8Text(0, w, f.sub, opt_lbl, true).x
+    local opt_x = x + w - opt_w - margin_x
+    self.theme:paintText(bb, opt_x, by, f.sub, opt_lbl, c.fg, nil, c.shadow)
     self.hit_quick_btn = {
-        x1 = bx - s(24),
-        y1 = by - s(38),
+        x1 = opt_x - s(28),
+        y1 = by - s(40),
         x2 = x + w,
         y2 = y + h,
     }
@@ -973,8 +1087,9 @@ function XMBView:paintTo(bb, x, y)
     -- 1. Onda PSP 8-bit prerenderizada (classic / silver / paper)
     self.theme:paintWave(bb, x, y, w, h)
 
-    -- 2. Reloj + batería PSP [|||] arriba a la derecha
-    self.hit_status_bar = self.theme:paintStatusClock(bb, x, y, w, nil)
+    -- 2. Logo KSP OS arriba a la derecha + reloj y batería PSP [|||] justo debajo
+    local logo_bot = self.theme:paintKSPLogoTopRight(bb, x, y, w)
+    self.hit_status_bar = self.theme:paintStatusClock(bb, x, y, w, nil, logo_bot + s(26))
 
     -- 3. Eje Horizontal X (si el panel derecho está abierto, compactamos suavemente a la izquierda como en captura 05)
     local focal_x   = math.floor(w * (self.quick_open and 0.14 or (is_l and 0.225 or 0.24)))
@@ -1011,34 +1126,53 @@ function XMBView:paintTo(bb, x, y)
         end
     end
 
-    -- 4. Eje Vertical Y (línea blanca centrada con el icono activo + triángulo ◄ en subnivel/opciones)
+    -- 4. Eje Vertical Y: si hay libros/mangas, muestra carátulas reales estilo menú de juegos PSP (ICON0)!
     local items   = self:getActiveItems()
-    local focal_y = math.floor(h * (is_l and 0.50 or 0.47))
-    local step_y  = s(is_l and 76 or 78)
-    local prev_y  = s(56)
-    local sub_big = s(is_l and 50 or 46)
-    local sub_sm  = s(is_l and 40 or 36)
-    local icon_x  = self.quick_open and (focal_x + s(56)) or focal_x
-    local tx      = icon_x + math.floor(sub_big * 0.72) + s(12)
+    local has_covers = false
+    for _, it in ipairs(items) do
+        if it.filepath then has_covers = true; break end
+    end
+
+    local focal_y  = math.floor(h * (is_l and 0.51 or 0.48))
+    local step_y   = has_covers and s(is_l and 98 or 106) or s(is_l and 76 or 78)
+    local prev_y   = has_covers and s(74) or s(56)
+    local sub_big  = s(is_l and 50 or 46)
+    local sub_sm   = s(is_l and 40 or 36)
+    local cov_bw   = s(is_l and 62 or 66)
+    local cov_bh   = math.floor(cov_bw * 1.40)
+    local cov_sw   = s(is_l and 44 or 48)
+    local cov_sh   = math.floor(cov_sw * 1.40)
+    local icon_x   = self.quick_open and (focal_x + s(56)) or focal_x
+    local lead_r   = has_covers and math.floor(cov_bw / 2) or math.floor(sub_big * 0.72)
+    local tx       = icon_x + lead_r + s(18)
     local right_margin = math.floor(w * 0.018)
 
     for idx, item in ipairs(items) do
         local diff = idx - self.item_index
         local iy = (diff < 0) and (math.floor(h * 0.13) + (diff + 1) * prev_y) or (focal_y + diff * step_y)
 
-        if iy > s(48) and iy < h - s(38) and (not self.quick_open or idx == self.item_index) then
+        if iy > s(48) and iy < h - s(48) and (not self.quick_open or idx == self.item_index) then
             local is_active = (idx == self.item_index)
-            local sz = is_active and sub_big or sub_sm
 
-            if is_active and (self.quick_open or #self.drill_stack > 0) then
-                self.theme:paintSublevelTriangle(bb, icon_x - math.floor(sz / 2) - s(18), iy)
+            if item.filepath then
+                -- Carátula real estilo PSP Game Menu (ICON0) con sombra prerenderizada y marco activo
+                local cw = is_active and cov_bw or cov_sw
+                local ch = is_active and cov_bh or cov_sh
+                if is_active and (self.quick_open or #self.drill_stack > 0) then
+                    self.theme:paintSublevelTriangle(bb, icon_x - math.floor(cw / 2) - s(18), iy)
+                end
+                self.theme:paintBookCoverCard(bb, icon_x, iy, cw, ch, item.filepath, is_active)
+            else
+                local sz = is_active and sub_big or sub_sm
+                if is_active and (self.quick_open or #self.drill_stack > 0) then
+                    self.theme:paintSublevelTriangle(bb, icon_x - math.floor(sz / 2) - s(18), iy)
+                end
+                self.theme:paintIcon(bb, icon_x, iy, sz, item.icon, is_active)
             end
-
-            self.theme:paintIcon(bb, icon_x, iy, sz, item.icon, is_active)
 
             local max_tw = (self.quick_open and math.floor(w * (is_l and 0.66 or 0.52)) or w) - tx - right_margin
             if is_active then
-                self.theme:paintText(bb, tx, iy - s(7), f.title, item.title or "", c.fg, max_tw, c.shadow)
+                self.theme:paintText(bb, tx, iy - s(8), f.title, item.title or "", c.fg, max_tw, c.shadow)
 
                 local line_y = iy
                 local line_h = math.max(2, s(2))
@@ -1048,7 +1182,7 @@ function XMBView:paintTo(bb, x, y)
                 bb:paintRect(tx, line_y, w - tx - right_margin, line_h, c.line)
 
                 if item.sub and item.sub ~= "" then
-                    self.theme:paintText(bb, tx, iy + s(21), f.sub, item.sub, c.sub, max_tw, c.shadow)
+                    self.theme:paintText(bb, tx, iy + s(22), f.sub, item.sub, c.sub, max_tw, c.shadow)
                 end
             else
                 self.theme:paintText(bb, tx, iy + s(7), f.title, item.title or "", c.dim, max_tw, c.shadow)
@@ -1062,11 +1196,11 @@ function XMBView:paintTo(bb, x, y)
         end
     end
 
-    -- 5. Leyenda △ Opciones o Panel Lateral Derecho Oficial prerenderizado
+    -- 5. Barra inferior (○ Salir · □ Fondo · △ Opciones) o Panel Lateral Derecho Oficial
     if self.quick_open then
         self:paintOfficialRightPanel(bb, x, y, w, h)
     else
-        self:paintQuickButton(bb, x, y, w, h)
+        self:paintBottomControls(bb, x, y, w, h)
     end
 end
 
@@ -1145,6 +1279,18 @@ function XMBView:onTap(arg, ges)
                 return true
             end
         end
+        return true
+    end
+
+    local eb = self.hit_exit_btn
+    if eb and tx >= eb.x1 and tx <= eb.x2 and ty >= eb.y1 and ty <= eb.y2 then
+        if self.onCloseXMB then self.onCloseXMB() end
+        return true
+    end
+
+    local bb_btn = self.hit_bg_btn
+    if bb_btn and tx >= bb_btn.x1 and tx <= bb_btn.x2 and ty >= bb_btn.y1 and ty <= bb_btn.y2 then
+        self:openWallpaperPicker()
         return true
     end
 

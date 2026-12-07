@@ -1,7 +1,10 @@
 local Blitbuffer = require("ffi/blitbuffer")
+local DataStorage = require("datastorage")
 local Device = require("device")
+local DocumentRegistry = require("document/documentregistry")
 local Font = require("ui/font")
 local ImageWidget = require("ui/widget/imagewidget")
+local RenderImage = require("ui/renderimage")
 local RenderText = require("ui/rendertext")
 local Screen = Device.screen
 local util = require("util")
@@ -10,6 +13,7 @@ local EXMBTheme = {}
 EXMBTheme.__index = EXMBTheme
 
 EXMBTheme.THEME_KEY = "exmb_theme"
+EXMBTheme.CUSTOM_BG_KEY = "exmb_custom_wallpaper"
 EXMBTheme.THEMES = { "classic", "silver", "paper" }
 EXMBTheme.THEME_LABELS = {
     classic = "PSP Clásico Oscuro",
@@ -28,6 +32,20 @@ end
 function EXMBTheme.getSavedTheme()
     local raw = G_reader_settings and G_reader_settings:readSetting(EXMBTheme.THEME_KEY) or "classic"
     return EXMBTheme.normalizeTheme(raw)
+end
+
+function EXMBTheme.getCustomWallpaper()
+    local wp = G_reader_settings and G_reader_settings:readSetting(EXMBTheme.CUSTOM_BG_KEY) or ""
+    if type(wp) == "string" and wp ~= "" and util.fileExists(wp) then
+        return wp
+    end
+    return ""
+end
+
+function EXMBTheme.setCustomWallpaper(path)
+    if G_reader_settings then
+        G_reader_settings:saveSetting(EXMBTheme.CUSTOM_BG_KEY, path or "")
+    end
 end
 
 function EXMBTheme.cycleTheme(current)
@@ -50,6 +68,9 @@ function EXMBTheme:new(plugin_path, theme)
     o.assets_dir = plugin_path .. "/assets"
     o.theme = EXMBTheme.normalizeTheme(theme or EXMBTheme.getSavedTheme())
     o.cache = {}
+    o.cover_cache = {}
+    o.cover_order = {}
+    o.cover_missing = {}
     o.bg_widget = nil
     o.bg_key = nil
     o.fonts = nil
@@ -153,6 +174,11 @@ function EXMBTheme:clearCache()
         pcall(img.free, img)
     end
     self.cache = {}
+    for _, img in pairs(self.cover_cache) do
+        pcall(img.free, img)
+    end
+    self.cover_cache = {}
+    self.cover_order = {}
 end
 
 function EXMBTheme:free()
@@ -184,14 +210,15 @@ function EXMBTheme:paintWave(bb, x, y, w, h)
     local c = self:getColors()
     bb:paintRect(x, y, w, h, c.bg_fallback)
 
+    local custom_wp = EXMBTheme.getCustomWallpaper()
     local orient = (w > h) and "landscape" or "portrait"
-    local key = self.theme .. "_" .. orient .. "_" .. w .. "x" .. h
+    local key = (custom_wp ~= "" and ("custom:" .. custom_wp) or (self.theme .. "_" .. orient)) .. "_" .. w .. "x" .. h
     if self.bg_key ~= key then
         if self.bg_widget then
             pcall(self.bg_widget.free, self.bg_widget)
             self.bg_widget = nil
         end
-        local f = self.assets_dir .. "/bg/wave_" .. self.theme .. "_" .. orient .. ".png"
+        local f = (custom_wp ~= "") and custom_wp or (self.assets_dir .. "/bg/wave_" .. self.theme .. "_" .. orient .. ".png")
         if not util.fileExists(f) then
             f = self.assets_dir .. "/bg/wave_" .. self.theme .. "_portrait.png"
         end
@@ -216,6 +243,25 @@ function EXMBTheme:paintWave(bb, x, y, w, h)
             self.bg_key = nil
         end
     end
+end
+
+------------------------------------------------------------------------
+-- 1B. Logo oficial KSP OS arriba a la derecha (geometría exacta PSP)
+------------------------------------------------------------------------
+function EXMBTheme:paintKSPLogoTopRight(bb, x, y, w)
+    local s = function(px) return Screen:scaleBySize(px) end
+    local fname = self:isPaper() and "logo_ksp_paper.png" or "logo_ksp_psp.png"
+    local path = self.assets_dir .. "/ui/" .. fname
+    local lw = s(172)
+    local lh = math.max(16, math.floor(lw * (110 / 565)))
+    local margin_r = math.floor(w * 0.022)
+    local lx = x + w - margin_r - lw
+    local ly = y + s(16)
+    local img = self:_getImage(path, lw, lh, true, true, nil)
+    if img then
+        pcall(img.paintTo, img, bb, lx, ly)
+    end
+    return ly + lh
 end
 
 ------------------------------------------------------------------------
@@ -335,6 +381,107 @@ function EXMBTheme:paintCoverShadow(bb, cx, cy, cw, ch)
 end
 
 ------------------------------------------------------------------------
+-- 3B. Carátulas reales estilo menú de juegos PSP (ICON0) con caché en disco
+------------------------------------------------------------------------
+local function simpleHash(str)
+    local h1, h2 = 5381, 2166136261
+    for i = 1, #str do
+        local b = str:byte(i)
+        h1 = (h1 * 33 + b) % 4294967291
+        h2 = ((h2 * 16777619) + b) % 4294967291
+    end
+    return string.format("%08x%08x", h1, h2)
+end
+
+function EXMBTheme:getCoverThumbWidget(filepath, cw, ch)
+    if not filepath or filepath == "" or self.cover_missing[filepath] then
+        return nil
+    end
+    local key = string.format("%s@%dx%d", filepath, cw, ch)
+    if self.cover_cache[key] then
+        return self.cover_cache[key]
+    end
+
+    local cache_dir = DataStorage:getDataDir() .. "/cache/exmb_covers"
+    util.makePath(cache_dir)
+    local cache_png = cache_dir .. "/" .. simpleHash(filepath) .. ".png"
+
+    if not util.fileExists(cache_png) then
+        local ok_open, doc = pcall(DocumentRegistry.openDocument, DocumentRegistry, filepath)
+        local extracted = false
+        if ok_open and doc then
+            if doc.getCoverPageImage then
+                local ok_c, cover_bb = pcall(doc.getCoverPageImage, doc)
+                if ok_c and cover_bb then
+                    local ok_s, scaled = pcall(RenderImage.scaleBlitBuffer, RenderImage, cover_bb, 160, 224, true)
+                    local target_bb = (ok_s and scaled) or cover_bb
+                    local ok_w = pcall(target_bb.writeToFile, target_bb, cache_png, "png", nil, true)
+                    if ok_w and util.fileExists(cache_png) then
+                        extracted = true
+                    end
+                    pcall(target_bb.free, target_bb)
+                end
+            end
+            pcall(doc.close, doc)
+        end
+        if not extracted then
+            self.cover_missing[filepath] = true
+            return nil
+        end
+    end
+
+    -- Caché acotada en RAM (máx. 14 carátulas simultáneas, file_do_cache = false)
+    if #self.cover_order >= 14 then
+        local oldest = table.remove(self.cover_order, 1)
+        if oldest and self.cover_cache[oldest] then
+            pcall(self.cover_cache[oldest].free, self.cover_cache[oldest])
+            self.cover_cache[oldest] = nil
+        end
+    end
+
+    local widget = ImageWidget:new{
+        file = cache_png,
+        file_do_cache = false,
+        width = cw,
+        height = ch,
+        scale_factor = 0,
+        alpha = false,
+        is_icon = true,
+    }
+    self.cover_cache[key] = widget
+    table.insert(self.cover_order, key)
+    return widget
+end
+
+-- Pinta una carátula estilo ICON0 del menú de juegos de PSP (con sombra prerenderizada + marco activo)
+function EXMBTheme:paintBookCoverCard(bb, center_x, center_y, cw, ch, filepath, is_active)
+    local s = function(px) return Screen:scaleBySize(px) end
+    local c = self:getColors()
+    local bx = math.floor(center_x - cw / 2)
+    local by = math.floor(center_y - ch / 2)
+
+    -- 1. Sombra Gaussiana prerenderizada detrás de la carátula
+    self:paintCoverShadow(bb, bx, by, cw, ch)
+
+    -- 2. Fondo base de la carátula
+    local card_bg = self:isPaper() and Blitbuffer.COLOR_GRAY_E or Blitbuffer.COLOR_GRAY_2
+    bb:paintRect(bx, by, cw, ch, card_bg)
+
+    -- 3. Portada real escalada limpiamente (o icono sub_book si el archivo no tiene portada)
+    local img = self:getCoverThumbWidget(filepath, cw, ch)
+    if img then
+        pcall(img.paintTo, img, bb, bx, by)
+    else
+        self:paintIcon(bb, center_x, center_y, math.floor(cw * 0.68), "sub_book", is_active)
+    end
+
+    -- 4. Marco característico de carátula seleccionada en PSP (blanco nítido en activo, sutil en inactivo)
+    local border_w = is_active and math.max(2, s(2)) or math.max(1, s(1))
+    local border_col = is_active and c.fg or c.sep
+    bb:paintBorder(bx, by, cw, ch, border_w, border_col, 0)
+end
+
+------------------------------------------------------------------------
 -- 4. Primitivas Limpias Fieles a Sony PSP
 ------------------------------------------------------------------------
 function EXMBTheme:paintText(bb, x, y, face, text, color, max_w, with_shadow)
@@ -380,7 +527,7 @@ function EXMBTheme:paintBattery(bb, bx, by, batt)
     end
 end
 
-function EXMBTheme:paintStatusClock(bb, x, y, w, container_h)
+function EXMBTheme:paintStatusClock(bb, x, y, w, container_h, custom_y)
     local s = function(px) return Screen:scaleBySize(px) end
     local c = self:getColors()
     local f = self:getFonts(w, Screen:getHeight())
@@ -396,14 +543,16 @@ function EXMBTheme:paintStatusClock(bb, x, y, w, container_h)
     local status_str = os.date("%d/%m %H:%M")
     local stat_w = RenderText:sizeUtf8Text(0, w, f.stat, status_str, true).x
     local batt_w = s(38)
-    local margin_r = math.floor(w * 0.02)
-    local stat_y = container_h and (y + math.floor(container_h * 0.68)) or (y + math.max(s(32), math.floor(Screen:getHeight() * 0.06)))
+    local margin_r = math.floor(w * 0.022)
+    local stat_y = custom_y
+        or (container_h and (y + math.floor(container_h * 0.68)))
+        or (y + math.max(s(32), math.floor(Screen:getHeight() * 0.06)))
 
     self:paintText(bb, x + w - stat_w - batt_w - margin_r - s(8), stat_y, f.stat, status_str, c.fg, nil, c.shadow)
     self:paintBattery(bb, x + w - batt_w - margin_r + s(4), stat_y - s(16), batt)
 
     return {
-        x1 = x + w - stat_w - batt_w - margin_r - s(24),
+        x1 = x + w - math.max(stat_w + batt_w + s(32), s(185)) - margin_r,
         y1 = y,
         x2 = x + w,
         y2 = stat_y + s(20),
