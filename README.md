@@ -39,20 +39,6 @@ Ve a **Ajustes › Actualización del sistema › Buscar actualización (GitHub)
 
 Comprueba si existe una versión más reciente en este repositorio, muestra las notas de la versión, pide confirmación antes de descargar e instalar y ofrece reiniciar KOReader al finalizar.
 
-## Publicar una versión (para quien mantiene el repo)
-
-El Kindle consulta el último **Release** de `ddiegomtt/KSP-OS-for-KOReader`.
-
-1. Actualiza el número de versión en `_meta.lua` y `EXMBUpdater.VERSION` en `exmb_updater.lua`.
-2. Crea el commit y sube el tag `v` + el número de versión (por ejemplo `v1.0.1`):
-   ```bash
-   git add .
-   git commit -m "Release v1.0.1"
-   git tag v1.0.1
-   git push origin main --tags
-   ```
-3. GitHub Actions (`.github/workflows/release.yml`) empaqueta automáticamente `KSP-OS-vX.Y.Z.zip` con la carpeta `kspos.koplugin/` dentro y publica el Release.
-
 ## Créditos e inspiración
 
 - El diseño se inspira en la interfaz **XMB (Cross Media Bar)** de **PlayStation Portable (PSP)** de Sony. Este proyecto es independiente: no está afiliado ni respaldado por Sony Interactive Entertainment y todos sus iconos, ondas y recursos fueron redibujados desde cero para E-Ink.
