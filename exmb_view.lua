@@ -425,7 +425,7 @@ function XMBView:buildSystemUpdateItems()
     return {
         {
             title = "Volver",
-            sub = "Volver a Ajustes",
+            sub = "Volver a Configuración de KSP OS",
             icon = "sub_back",
             action = function() self:popDrill() end,
         },
@@ -458,17 +458,22 @@ function XMBView:buildSystemUpdateItems()
 end
 
 ------------------------------------------------------------------------
--- Categorías Ajustes, Manga y Red
+-- Submenú exclusivo "Configuración de KSP OS"
 ------------------------------------------------------------------------
-function XMBView:buildSettingsItems()
+function XMBView:buildKSPSettingsItems()
     local is_autostart = G_reader_settings:isTrue(EXMB_AUTOSTART_KEY)
     local notif_skin = EXMBSkin.isNotificationSkinEnabled()
     local sleep_skin = EXMBSkin.isScreensaverEnabled()
     local reader_skin = EXMBSkin.isReaderSkinEnabled()
     local repo = EXMBUpdater.getRepo()
 
-    local items = {
-        -- 1. Exacto como el XMB oficial de Sony PSP: "Actualización del sistema" arriba del todo!
+    return {
+        {
+            title = "Volver",
+            sub = "Volver a Ajustes",
+            icon = "sub_back",
+            action = function() self:popDrill() end,
+        },
         {
             title = "Actualización del sistema",
             sub = (repo ~= "") and ("GitHub: " .. repo .. " · v" .. EXMBUpdater.VERSION) or ("Configurar repo GitHub · v" .. EXMBUpdater.VERSION),
@@ -478,7 +483,89 @@ function XMBView:buildSettingsItems()
                 self:pushDrill("Actualización del sistema", loader(), loader)
             end,
         },
-        -- 2. Conexión USB (KindleMTP real: invoca Start USB file transfer de kindlemtp.koplugin!)
+        {
+            title = "Fondo de pantalla y tema",
+            sub = (EXMBTheme.getCustomWallpaper() ~= "")
+                and "Imagen personalizada (toca para cambiar)"
+                or (self.theme:getLabel() .. " (toca para elegir fondo)"),
+            icon = "ic_view",
+            action = function()
+                self:openWallpaperPicker()
+            end,
+        },
+        {
+            title = "Cambiar tema rápido",
+            sub = self.theme:getLabel() .. " (Clásico · Plata · Papel)",
+            icon = "ic_tone",
+            action = function()
+                EXMBTheme.setCustomWallpaper("")
+                local nxt = EXMBTheme.cycleTheme(self.theme.theme)
+                self.theme:setTheme(nxt)
+                self:refreshCurrentDrill()
+                UIManager:setDirty(self, "full")
+            end,
+        },
+        {
+            title = "Menús PSP en lector y Meguru",
+            sub = reader_skin and "● Activado (menú superior e inferior PSP)" or "○ Desactivado (menús nativos KOReader)",
+            icon = "cat_reading",
+            action = function()
+                G_reader_settings:saveSetting(EXMBSkin.SKIN_READER_KEY, not reader_skin)
+                self:refreshCurrentDrill()
+                self:triggerRefresh()
+            end,
+        },
+        {
+            title = "Pantalla de reposo KSP OS",
+            sub = sleep_skin and "● Activada (Vertical y Horizontal PSP)" or "○ Desactivada (salvapantallas de KOReader)",
+            icon = "ic_view",
+            action = function()
+                G_reader_settings:saveSetting(EXMBSkin.SKIN_SLEEP_KEY, not sleep_skin)
+                self:refreshCurrentDrill()
+                self:triggerRefresh()
+            end,
+        },
+        {
+            title = "Notificaciones en barra superior PSP",
+            sub = notif_skin and "● Activado (HUD translúcido PSP)" or "○ Desactivado (KOReader nativo)",
+            icon = "ic_info",
+            action = function()
+                G_reader_settings:saveSetting(EXMBSkin.SKIN_NOTIF_KEY, not notif_skin)
+                self:refreshCurrentDrill()
+                self:triggerRefresh()
+            end,
+        },
+        {
+            title = "Abrir KSP OS al iniciar KOReader",
+            sub = is_autostart and "● Activado" or "○ Desactivado",
+            icon = "sub_setting",
+            action = function()
+                G_reader_settings:saveSetting(EXMB_AUTOSTART_KEY, not is_autostart)
+                self:refreshCurrentDrill()
+                self:triggerRefresh()
+            end,
+        },
+        {
+            title = "Rotar pantalla (Horizontal PSP / Vertical)",
+            sub = (self.dimen.w > self.dimen.h) and "Actual: Horizontal PSP" or "Actual: Vertical",
+            icon = "ic_rotate",
+            action = function()
+                UIManager:broadcastEvent(Event:new("SwapRotation"))
+                UIManager:nextTick(function()
+                    self:onScreenResize()
+                    self:refreshCurrentDrill()
+                end)
+            end,
+        },
+        {
+            title = "Refresco completo de pantalla",
+            sub = "Elimina ghosting Carta 1300",
+            icon = "ic_tone",
+            action = function()
+                self.refresh_counter = 0
+                UIManager:setDirty(self, "full")
+            end,
+        },
         {
             title = "Conexión USB (KindleMTP)",
             sub = "Iniciar transferencia MTP por cable USB",
@@ -486,7 +573,6 @@ function XMBView:buildSettingsItems()
             action = function()
                 local mtp = self:findMenuItemByKey("kindlemtp")
                 if mtp then
-                    -- kindlemtp registra Start USB file transfer en sub_item_table[1]
                     if type(mtp.sub_item_table) == "table" and mtp.sub_item_table[1] and type(mtp.sub_item_table[1].callback) == "function" then
                         pcall(mtp.sub_item_table[1].callback, self:makeTouchMenuProxy())
                         return
@@ -508,118 +594,82 @@ function XMBView:buildSettingsItems()
                 })
             end,
         },
+    }
+end
+
+------------------------------------------------------------------------
+-- Categorías Ajustes (Configuración de KSP OS + Subdivisiones menú superior KOReader)
+------------------------------------------------------------------------
+local KOREADER_TOP_TABS_META = {
+    ["appbar.filebrowser"] = {
+        title = "Explorador de archivos",
+        sub = "Modo de vista, filtros, orden, iniciar con ›",
+        icon = "sub_folder",
+    },
+    ["appbar.settings"] = {
+        title = "Ajustes de KOReader",
+        sub = "Luz frontal, modo noche, red, pantalla, gestos, dispositivo ›",
+        icon = "sub_setting",
+    },
+    ["appbar.tools"] = {
+        title = "Herramientas y Plugins",
+        sub = "Meguru, Rakuyomi, KindleMTP, Calibre, estadísticas, parches ›",
+        icon = "ic_tone",
+    },
+    ["appbar.search"] = {
+        title = "Búsqueda y Diccionario",
+        sub = "Diccionario, Wikipedia, buscar libros, catálogos OPDS ›",
+        icon = "ic_search",
+    },
+    ["appbar.plus"] = {
+        title = "Menú rápido (+)",
+        sub = "Accesos personalizados de KOReader ›",
+        icon = "ic_view",
+    },
+    ["appbar.menu"] = {
+        title = "Menú principal y Salir",
+        sub = "Historial, favoritos, ayuda, reiniciar, salir ›",
+        icon = "ic_more",
+    },
+}
+
+function XMBView:buildSettingsItems()
+    local items = {
+        -- Apartado dedicado exclusivamente a las configuraciones de KSP OS
         {
-            title = "Fondo de pantalla y tema",
-            sub = (EXMBTheme.getCustomWallpaper() ~= "")
-                and "Imagen personalizada (toca para cambiar)"
-                or (self.theme:getLabel() .. " (toca para elegir fondo)"),
-            icon = "cat_manga",
+            title = "Configuración de KSP OS",
+            sub = "Tema, fondo, reposo, menús PSP, OTA v" .. EXMBUpdater.VERSION .. " y USB ›",
+            icon = "cat_settings",
             action = function()
-                self:openWallpaperPicker()
-            end,
-        },
-        {
-            title = "Cambiar tema rápido",
-            sub = self.theme:getLabel() .. " (Clásico · Plata · Papel)",
-            icon = "sub_setting",
-            action = function()
-                EXMBTheme.setCustomWallpaper("")
-                local nxt = EXMBTheme.cycleTheme(self.theme.theme)
-                self.theme:setTheme(nxt)
-                self.categories[1].items = self:buildSettingsItems()
-                UIManager:setDirty(self, "full")
-            end,
-        },
-        {
-            title = "Rotar pantalla (Horizontal PSP / Vertical)",
-            sub = (self.dimen.w > self.dimen.h) and "Actual: Horizontal PSP" or "Actual: Vertical",
-            icon = "ic_rotate",
-            action = function()
-                UIManager:broadcastEvent(Event:new("SwapRotation"))
-                UIManager:nextTick(function()
-                    self:onScreenResize()
-                    self.categories[1].items = self:buildSettingsItems()
-                end)
-            end,
-        },
-        {
-            title = "Abrir KSP OS al iniciar KOReader",
-            sub = is_autostart and "● Activado" or "○ Desactivado",
-            icon = "sub_setting",
-            action = function()
-                G_reader_settings:saveSetting(EXMB_AUTOSTART_KEY, not is_autostart)
-                self.categories[1].items = self:buildSettingsItems()
-                self:triggerRefresh()
-            end,
-        },
-        {
-            title = "Menús PSP en lector y Meguru",
-            sub = reader_skin and "● Activado (menú superior e inferior PSP)" or "○ Desactivado (menús nativos KOReader)",
-            icon = "cat_reading",
-            action = function()
-                G_reader_settings:saveSetting(EXMBSkin.SKIN_READER_KEY, not reader_skin)
-                self.categories[1].items = self:buildSettingsItems()
-                self:triggerRefresh()
-            end,
-        },
-        {
-            title = "Pantalla de reposo KSP OS",
-            sub = sleep_skin and "● Activada (Vertical y Horizontal PSP)" or "○ Desactivada (salvapantallas de KOReader)",
-            icon = "sub_setting",
-            action = function()
-                G_reader_settings:saveSetting(EXMBSkin.SKIN_SLEEP_KEY, not sleep_skin)
-                self.categories[1].items = self:buildSettingsItems()
-                self:triggerRefresh()
-            end,
-        },
-        {
-            title = "Notificaciones en barra superior PSP",
-            sub = notif_skin and "● Activado (HUD translúcido PSP)" or "○ Desactivado (KOReader nativo)",
-            icon = "sub_setting",
-            action = function()
-                G_reader_settings:saveSetting(EXMBSkin.SKIN_NOTIF_KEY, not notif_skin)
-                self.categories[1].items = self:buildSettingsItems()
-                self:triggerRefresh()
-            end,
-        },
-        {
-            title = "Refresco completo de pantalla",
-            sub = "Elimina ghosting Carta 1300",
-            icon = "sub_setting",
-            action = function()
-                self.refresh_counter = 0
-                UIManager:setDirty(self, "full")
+                local loader = function() return self:buildKSPSettingsItems() end
+                self:pushDrill("Configuración de KSP OS", loader(), loader)
             end,
         },
     }
 
-    local setting_tab = self:findKOReaderTabByIcon("appbar.settings")
-    if setting_tab then
-        for _, it in ipairs(self:convertKOReaderMenuEntries(setting_tab, nil)) do
-            table.insert(items, it)
-        end
-    end
-
-    local extra_tabs = {
-        { icon = "appbar.tools",       title = "Herramientas y Plugins", sub = "Meguru, Rakuyomi, Calibre, estadísticas, parches ›" },
-        { icon = "appbar.filebrowser", title = "Ajustes del explorador", sub = "Vista, filtros, orden, iniciar con ›" },
-        { icon = "appbar.search",      title = "Búsqueda, Diccionario y OPDS", sub = "Buscar libros, Wikipedia, catálogos OPDS ›" },
-        { icon = "appbar.menu",        title = "Sistema, Ayuda y Salir", sub = "Reiniciar, suspender, salir de KOReader ›" },
-    }
-    for _, spec in ipairs(extra_tabs) do
-        local tab_data = self:findKOReaderTabByIcon(spec.icon)
-        if tab_data and #tab_data > 0 then
-            table.insert(items, {
-                title = spec.title,
-                sub = spec.sub,
-                icon = "sub_folder",
-                action = function()
-                    local loader = function()
-                        return self:convertKOReaderMenuEntries(tab_data, "Volver a Ajustes")
-                    end
-                    self:pushDrill(spec.title, loader(), loader)
-                end,
-            })
+    -- Subdivisiones exactas del menú superior de KOReader en el mismo orden nativo
+    local menu = self:ensureKOReaderMenu()
+    if menu and type(menu.tab_item_table) == "table" then
+        for idx, tab_data in ipairs(menu.tab_item_table) do
+            if type(tab_data) == "table" and #tab_data > 0 then
+                local meta = KOREADER_TOP_TABS_META[tab_data.icon or ""]
+                local title = (meta and meta.title) or tab_data.name or ("Menú KOReader " .. tostring(idx))
+                local sub = (meta and meta.sub) or "Abrir sección del menú superior ›"
+                local icon = (meta and meta.icon) or "sub_folder"
+                local captured_tab = tab_data
+                local captured_title = title
+                table.insert(items, {
+                    title = captured_title,
+                    sub = sub,
+                    icon = icon,
+                    action = function()
+                        local loader = function()
+                            return self:convertKOReaderMenuEntries(captured_tab, "Volver a Ajustes")
+                        end
+                        self:pushDrill(captured_title, loader(), loader)
+                    end,
+                })
+            end
         end
     end
 
@@ -1044,6 +1094,7 @@ function XMBView:buildQuickItems()
             UIManager:nextTick(function()
                 self:onScreenResize()
                 self.categories[1].items = self:buildSettingsItems()
+                self:refreshCurrentDrill()
             end)
         end,
     })
@@ -1098,6 +1149,7 @@ function XMBView:openWallpaperPicker()
             self.theme:setTheme(new_theme)
             self.theme:clearCache()
             self.categories[1].items = self:buildSettingsItems()
+            self:refreshCurrentDrill()
             UIManager:setDirty(self, "full")
         end,
     })
