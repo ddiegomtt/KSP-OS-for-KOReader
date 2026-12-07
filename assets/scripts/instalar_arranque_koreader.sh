@@ -1,7 +1,7 @@
 #!/bin/sh
 # ==============================================================================
-# Instalador de arranque RÁPIDO en KOReader para Kindle (Upstart · Early Boot)
-# Arranca directo desde la pantalla de carga sin esperar a la interfaz de Amazon.
+# Instalador de arranque RÁPIDO en KOReader + Pantalla de Carga PSP (KSP OS)
+# Arranca directo desde la pantalla de carga con splash estilo Sony PSP.
 # Compatible con Kindle Paperwhite 6 / FW 5.x (ejecutar desde KOReader o SSH)
 # ==============================================================================
 
@@ -12,10 +12,11 @@ KOREADER_SH="${KOREADER_DIR}/koreader.sh"
 AUTOSTART_SH="${KOREADER_DIR}/autostart_koreader.sh"
 ENABLE_FLAG="/mnt/us/ENABLE_KOREADER_BOOT"
 UPSTART_CONF="/etc/upstart/koreader-autostart.conf"
+KSP_BOOT_SRC="${KOREADER_DIR}/plugins/kspos.koplugin/assets/boot"
 
-echo "================================================="
-echo "  Instalador Arranque Rápido en KOReader (Kindle)"
-echo "================================================="
+echo "====================================================="
+echo "  Instalador Arranque Rápido KSP OS / KOReader (PSP)"
+echo "====================================================="
 
 # 1. Verificaciones previas
 if [ "$(id -u)" -ne 0 ]; then
@@ -34,11 +35,19 @@ if [ ! -x "${KOREADER_SH}" ] && [ ! -f "${KOREADER_SH}" ]; then
     exit 1
 fi
 
-# 2. Crear el script lanzador temprano en /mnt/us/koreader/autostart_koreader.sh
-echo "[1/4] Creando ${AUTOSTART_SH} (modo rápido --framework_stop)..."
+# Copiar imágenes de carga estilo PSP a /mnt/us/koreader/ para acceso directo en boot
+if [ -f "${KSP_BOOT_SRC}/boot_ksp_1.png" ]; then
+    cp -f "${KSP_BOOT_SRC}/boot_ksp_1.png" "${KOREADER_DIR}/boot_ksp_1.png"
+fi
+if [ -f "${KSP_BOOT_SRC}/boot_ksp_2.png" ]; then
+    cp -f "${KSP_BOOT_SRC}/boot_ksp_2.png" "${KOREADER_DIR}/boot_ksp_2.png"
+fi
+
+# 2. Crear el script lanzador temprano con pantalla de carga PSP (fbink)
+echo "[1/4] Creando ${AUTOSTART_SH} (splash PSP + --framework_stop)..."
 cat << 'EOF' > "${AUTOSTART_SH}"
 #!/bin/sh
-# Lanzador temprano de KOReader al encender el Kindle (1 sola vez por reinicio)
+# Lanzador temprano de KOReader con pantalla de carga estilo Sony PSP (KSP OS)
 
 trap "" HUP TERM
 
@@ -46,7 +55,10 @@ LOG="/mnt/us/koreader/autostart.log"
 LOCK="/var/tmp/koreader_autostart_done"
 ENABLE_FLAG="/mnt/us/ENABLE_KOREADER_BOOT"
 DISABLE_FLAG="/mnt/us/DISABLE_KOREADER_BOOT"
-KOREADER_SH="/mnt/us/koreader/koreader.sh"
+KOREADER_DIR="/mnt/us/koreader"
+KOREADER_SH="${KOREADER_DIR}/koreader.sh"
+FBINK_SRC="${KOREADER_DIR}/fbink"
+FBINK_TMP="/var/tmp/fbink_ksp"
 
 # Garantiza que solo se dispare una vez por encendido (al salir de KOReader vuelve normal a Kindle)
 if [ -f "${LOCK}" ]; then
@@ -56,6 +68,21 @@ touch "${LOCK}"
 
 log() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') $1" >> "${LOG}" 2>/dev/null
+}
+
+show_splash() {
+    IMG="$1"
+    FLAGS="$2"
+    if [ ! -f "${IMG}" ] || [ ! -f "${FBINK_SRC}" ]; then
+        return
+    fi
+    if [ ! -x "${FBINK_TMP}" ]; then
+        cp -pf "${FBINK_SRC}" "${FBINK_TMP}" 2>/dev/null
+        chmod 755 "${FBINK_TMP}" 2>/dev/null
+    fi
+    if [ -x "${FBINK_TMP}" ]; then
+        "${FBINK_TMP}" -q ${FLAGS} -g "file=${IMG},w=-1,halign=CENTER,valign=CENTER" >/dev/null 2>&1 || true
+    fi
 }
 
 # Esperar hasta 20 s a que /mnt/us esté montado (normalmente ya está listo en 0-1 s)
@@ -75,9 +102,6 @@ if [ -f "${DISABLE_FLAG}" ] || [ ! -f "${ENABLE_FLAG}" ]; then
     exit 0
 fi
 
-# Breve espera de 2 s para que lipc/powerd estén listos (sin esperar al Home de Amazon)
-sleep 2
-
 # Evitar conflicto si el Kindle arrancó conectado en modo almacenamiento USB
 if command -v lipc-get-prop >/dev/null 2>&1; then
     USB_STATE="$(lipc-get-prop com.lab126.volumd driveModeState 2>/dev/null || echo 0)"
@@ -93,7 +117,21 @@ if pgrep -f "reader\.lua" >/dev/null 2>&1; then
     exit 0
 fi
 
-log "[FAST-BOOT] Lanzando KOReader (--framework_stop) antes del Home de Amazon..."
+# Buscar PNGs de carga PSP (en /mnt/us/koreader/ o dentro de kspos.koplugin/assets/boot/)
+BOOT_1="${KOREADER_DIR}/boot_ksp_1.png"
+BOOT_2="${KOREADER_DIR}/boot_ksp_2.png"
+[ ! -f "${BOOT_1}" ] && BOOT_1="${KOREADER_DIR}/plugins/kspos.koplugin/assets/boot/boot_ksp_1.png"
+[ ! -f "${BOOT_2}" ] && BOOT_2="${KOREADER_DIR}/plugins/kspos.koplugin/assets/boot/boot_ksp_2.png"
+
+log "[BOOT-SPLASH] Mostrando pantalla de carga KSP OS (PSP)..."
+show_splash "${BOOT_1}" "-c -f"
+sleep 1
+show_splash "${BOOT_2}" ""
+sleep 1
+
+rm -f "${FBINK_TMP}" 2>/dev/null || true
+
+log "[FAST-BOOT] Lanzando KOReader (--framework_stop)..."
 nohup /bin/sh "${KOREADER_SH}" --framework_stop >> "${LOG}" 2>&1 </dev/null &
 exit 0
 EOF
@@ -120,7 +158,7 @@ fi
 
 echo "[4/4] Escribiendo ${UPSTART_CONF} ..."
 cat << 'EOF' > "${UPSTART_CONF}"
-# Arranque rápido de KOReader al iniciar lab126_gui (sin esperar al Home de Amazon)
+# Arranque rápido de KOReader con pantalla de carga PSP (KSP OS)
 start on started lab126_gui
 
 script
@@ -136,11 +174,10 @@ mntroot ro
 trap - EXIT INT TERM
 
 echo ""
-echo "[OK] ¡Arranque rápido en KOReader instalado!"
-echo " - Al reiniciar el Kindle, saltará directo de la pantalla de carga a KOReader"
-echo "   sin esperar al menú de Amazon (modo --framework_stop)."
-echo " - Al salir de KOReader, el Kindle volverá normal a su interfaz sin bucles."
-echo " - Seguridad: si quieres desactivarlo desde un PC, borra /mnt/us/ENABLE_KOREADER_BOOT"
-echo "   o usa el botón 'Desinstalar arranque del Kindle en KOReader' dentro de KOReader."
+echo "[OK] ¡Arranque rápido + pantalla de carga PSP (KSP OS) instalado!"
+echo " - Al reiniciar el Kindle mostrará el splash KSP OS estilo Sony PSP"
+echo "   con barra de carga en 2 pasos y abrirá KOReader automáticamente."
+echo " - Seguridad: borra /mnt/us/ENABLE_KOREADER_BOOT desde PC o usa el botón"
+echo "   'Desinstalar arranque del Kindle en KOReader' dentro de KOReader."
 echo ""
 exit 0

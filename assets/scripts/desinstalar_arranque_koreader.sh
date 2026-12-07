@@ -19,7 +19,7 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
-rm -f "${ENABLE_FLAG}" "${DISABLE_FLAG}" "${AUTOSTART_SH}"
+rm -f "${ENABLE_FLAG}" "${DISABLE_FLAG}" "${AUTOSTART_SH}" "/mnt/us/koreader/boot_ksp_1.png" "/mnt/us/koreader/boot_ksp_2.png"
 
 if [ -f "${UPSTART_CONF}" ]; then
     cleanup_ro() {
