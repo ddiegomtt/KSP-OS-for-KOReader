@@ -14,19 +14,77 @@ EXMBTheme.__index = EXMBTheme
 
 EXMBTheme.THEME_KEY = "exmb_theme"
 EXMBTheme.CUSTOM_BG_KEY = "exmb_custom_wallpaper"
-EXMBTheme.THEMES = { "classic", "silver", "paper" }
+EXMBTheme.BOOT_STYLE_KEY = "kspos_boot_style"
+EXMBTheme.THEMES = { "classic", "horizon", "silver", "mist", "paper" }
 EXMBTheme.THEME_LABELS = {
     classic = "PSP Clásico Oscuro",
+    horizon = "PSP Horizonte Oscuro",
     silver  = "PSP Plata Oficial",
+    mist    = "PSP Niebla Plata",
     paper   = "Papel E-Ink Claro",
+}
+EXMBTheme.BOOT_STYLES = { "horizon", "mist", "classic" }
+EXMBTheme.BOOT_STYLE_LABELS = {
+    horizon = "PSP Horizonte Oscuro",
+    mist    = "PSP Niebla Plata",
+    classic = "PSP Clásico Oscuro",
 }
 
 function EXMBTheme.normalizeTheme(t)
-    if t == "silver" or t == "paper" or t == "classic" then
+    if t == "silver" or t == "paper" or t == "classic" or t == "horizon" or t == "mist" then
         return t
     end
     -- Compatibilidad con la clave anterior "psp"
     return "classic"
+end
+
+function EXMBTheme.getBootStyle()
+    local s = G_reader_settings and G_reader_settings:readSetting(EXMBTheme.BOOT_STYLE_KEY) or "horizon"
+    if not EXMBTheme.BOOT_STYLE_LABELS[s] then s = "horizon" end
+    return s
+end
+
+local function copyBinaryFile(src, dst)
+    local fin = io.open(src, "rb")
+    if not fin then return false end
+    local data = fin:read("*a")
+    fin:close()
+    local fout = io.open(dst, "wb")
+    if not fout then return false end
+    fout:write(data)
+    fout:close()
+    return true
+end
+
+function EXMBTheme.applyBootStyle(plugin_path, style_id)
+    if not EXMBTheme.BOOT_STYLE_LABELS[style_id] then style_id = "horizon" end
+    if G_reader_settings then
+        G_reader_settings:saveSetting(EXMBTheme.BOOT_STYLE_KEY, style_id)
+    end
+    if plugin_path then
+        local src1 = plugin_path .. "/assets/boot/boot_" .. style_id .. "_1.png"
+        local src2 = plugin_path .. "/assets/boot/boot_" .. style_id .. "_2.png"
+        if util.fileExists(src1) then
+            copyBinaryFile(src1, plugin_path .. "/assets/boot/boot_ksp_1.png")
+            copyBinaryFile(src1, "/mnt/us/koreader/boot_ksp_1.png")
+        end
+        if util.fileExists(src2) then
+            copyBinaryFile(src2, plugin_path .. "/assets/boot/boot_ksp_2.png")
+            copyBinaryFile(src2, "/mnt/us/koreader/boot_ksp_2.png")
+        end
+    end
+    return style_id
+end
+
+function EXMBTheme.cycleBootStyle(plugin_path)
+    local cur = EXMBTheme.getBootStyle()
+    for i, id in ipairs(EXMBTheme.BOOT_STYLES) do
+        if id == cur then
+            local nxt = EXMBTheme.BOOT_STYLES[(i % #EXMBTheme.BOOT_STYLES) + 1]
+            return EXMBTheme.applyBootStyle(plugin_path, nxt)
+        end
+    end
+    return EXMBTheme.applyBootStyle(plugin_path, "horizon")
 end
 
 function EXMBTheme.getSavedTheme()
@@ -87,7 +145,7 @@ function EXMBTheme:setTheme(new_theme)
 end
 
 function EXMBTheme:isPaper()
-    return self.theme == "paper"
+    return self.theme == "paper" or self.theme == "mist"
 end
 
 function EXMBTheme:getLabel()
@@ -95,7 +153,7 @@ function EXMBTheme:getLabel()
 end
 
 function EXMBTheme:getColors()
-    if self.theme == "paper" then
+    if self.theme == "paper" or self.theme == "mist" then
         return {
             bg_fallback = Blitbuffer.COLOR_WHITE,
             fg          = Blitbuffer.COLOR_BLACK,

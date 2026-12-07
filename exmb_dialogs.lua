@@ -716,21 +716,35 @@ function PSPWallpaperPickerView:buildEntries()
     local list = {
         {
             title = "Onda PSP Clásico Oscuro",
-            sub = "Tema oscuro calibrado a 16 grises E-Ink (sin degradados)",
+            sub = "Tema oscuro calibrado a 16 grises E-Ink (V + H)",
             theme_preset = "classic",
             custom_path = "",
             icon = "cat_manga",
         },
         {
+            title = "Onda PSP Horizonte Oscuro",
+            sub = "Onda horizonte pizarra con brillo cristalino (V + H)",
+            theme_preset = "horizon",
+            custom_path = "",
+            icon = "cat_manga",
+        },
+        {
             title = "Onda PSP Plata Oficial",
-            sub = "Tema plata estilo PSP oficial (16 grises E-Ink)",
+            sub = "Tema plata estilo PSP oficial (V + H)",
             theme_preset = "silver",
             custom_path = "",
             icon = "cat_manga",
         },
         {
+            title = "Onda PSP Niebla Plata",
+            sub = "Onda clara perla-plata con iconos oscuros (V + H)",
+            theme_preset = "mist",
+            custom_path = "",
+            icon = "cat_manga",
+        },
+        {
             title = "Onda Papel E-Ink Claro",
-            sub = "Fondo claro minimalista con iconos oscuros",
+            sub = "Fondo claro minimalista con iconos oscuros (V + H)",
             theme_preset = "paper",
             custom_path = "",
             icon = "cat_manga",

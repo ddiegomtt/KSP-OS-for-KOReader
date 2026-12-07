@@ -245,6 +245,18 @@ function EXMB:addToMainMenu(menu_items)
         end,
         sub_item_table = {
             {
+                text_func = function()
+                    local st = EXMBTheme.getBootStyle()
+                    return _("Estilo pantalla de carga: ") .. (EXMBTheme.BOOT_STYLE_LABELS[st] or st)
+                end,
+                callback = function(touchmenu_instance)
+                    EXMBTheme.cycleBootStyle(self.path)
+                    if touchmenu_instance and touchmenu_instance.updateItems then
+                        touchmenu_instance:updateItems()
+                    end
+                end,
+            },
+            {
                 text = _("Instalar arranque automático en KOReader"),
                 callback = function()
                     self:runBootScript(

@@ -495,7 +495,7 @@ function XMBView:buildKSPSettingsItems()
         },
         {
             title = "Cambiar tema rápido",
-            sub = self.theme:getLabel() .. " (Clásico · Plata · Papel)",
+            sub = self.theme:getLabel() .. " (Clásico · Horizonte · Plata · Niebla · Papel)",
             icon = "ic_tone",
             action = function()
                 EXMBTheme.setCustomWallpaper("")
@@ -541,6 +541,16 @@ function XMBView:buildKSPSettingsItems()
             icon = "sub_setting",
             action = function()
                 G_reader_settings:saveSetting(EXMB_AUTOSTART_KEY, not is_autostart)
+                self:refreshCurrentDrill()
+                self:triggerRefresh()
+            end,
+        },
+        {
+            title = "Estilo de pantalla de carga (Boot PSP)",
+            sub = (EXMBTheme.BOOT_STYLE_LABELS[EXMBTheme.getBootStyle()] or "PSP Horizonte Oscuro") .. " (toca para cambiar)",
+            icon = "ic_view",
+            action = function()
+                EXMBTheme.cycleBootStyle(self.plugin_path)
                 self:refreshCurrentDrill()
                 self:triggerRefresh()
             end,
