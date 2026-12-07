@@ -1,4 +1,5 @@
 local Blitbuffer = require("ffi/blitbuffer")
+local DataStorage = require("datastorage")
 local Device = require("device")
 local DocSettings = require("docsettings")
 local DocumentRegistry = require("document/documentregistry")
@@ -332,26 +333,30 @@ function PSPFrontlightView:init()
 end
 
 function PSPFrontlightView:readState()
+    local has_fl = Device:hasFrontlight()
     local fl_on, fl_int, fl_max = false, 0, 24
-    local has_warm = Device:hasNaturalLight()
-    local fl_warm = 0
-    if self.powerd then
+    local has_warm = has_fl and Device:hasNaturalLight()
+    local fl_warm, warm_max = 0, 100
+    if has_fl and self.powerd then
         local ok_on, v_on = pcall(self.powerd.isFrontlightOn, self.powerd)
         if ok_on then fl_on = v_on end
         local ok_i, v_i = pcall(self.powerd.frontlightIntensity, self.powerd)
         if ok_i and v_i then fl_int = v_i end
-        if self.powerd.fl_max then fl_max = self.powerd.fl_max end
+        if self.powerd.fl_max and self.powerd.fl_max > 0 then fl_max = self.powerd.fl_max end
         if has_warm and self.powerd.frontlightWarmth then
             local ok_w, v_w = pcall(self.powerd.frontlightWarmth, self.powerd)
             if ok_w and v_w then fl_warm = v_w end
         end
+        if self.powerd.fl_warmth_max and self.powerd.fl_warmth_max > 0 then
+            warm_max = self.powerd.fl_warmth_max
+        end
     end
-    return fl_on, fl_int, fl_max, has_warm, fl_warm
+    return has_fl, fl_on, fl_int, fl_max, has_warm, fl_warm, warm_max
 end
 
 function PSPFrontlightView:setIntensity(val)
     if not self.powerd then return end
-    local _, _, fl_max = self:readState()
+    local _, _, _, fl_max = self:readState()
     local clamped = math.max(0, math.min(fl_max, math.floor(val + 0.5)))
     pcall(self.powerd.setIntensity, self.powerd, clamped)
     UIManager:setDirty(self, "ui")
@@ -359,7 +364,8 @@ end
 
 function PSPFrontlightView:setWarmth(val)
     if not self.powerd or not Device:hasNaturalLight() or not self.powerd.setWarmth then return end
-    local clamped = math.max(0, math.min(100, math.floor(val + 0.5)))
+    local _, _, _, _, _, _, warm_max = self:readState()
+    local clamped = math.max(0, math.min(warm_max, math.floor(val + 0.5)))
     pcall(self.powerd.setWarmth, self.powerd, clamped)
     UIManager:setDirty(self, "ui")
 end
@@ -382,121 +388,126 @@ function PSPFrontlightView:paintTo(bb, x, y)
     local s = function(px) return Screen:scaleBySize(px) end
     local c = self.theme:getColors()
     local f = self.theme:getFonts(w, h)
-    local fl_on, fl_int, fl_max, has_warm, fl_warm = self:readState()
+    local has_fl, fl_on, fl_int, fl_max, has_warm, fl_warm, warm_max = self:readState()
 
     self.hits = {}
     self.theme:paintWave(bb, x, y, w, h)
-    local top_h = self.theme:paintTopStrip(bb, x, y, w, "Brillo, calidez y contraste", nil)
+    local top_h = self.theme:paintTopStrip(bb, x, y, w, has_fl and "Brillo, calidez y contraste" or "Contraste del tema", nil)
 
     local is_l = (w > h)
     local pad = s(44)
     local fw = w - pad * 2
     local cur_y = y + top_h + s(is_l and 42 or 52)
     local gap_sec = s(is_l and 54 or 68)
-
-    -- 1. BRILLO (Slider + Presets rápidos)
-    self.theme:paintText(bb, x + pad, cur_y, f.cat, "1. Brillo", c.sub, fw, c.shadow)
-    local val_str = string.format("◄   %d / %d   ►", fl_int, fl_max)
-    local vw = RenderText:sizeUtf8Text(0, fw, f.cat, val_str, true).x
-    local vx = x + w - pad - vw
-    self.theme:paintText(bb, vx, cur_y, f.cat, val_str, c.fg, nil, c.shadow)
-
-    table.insert(self.hits, {
-        x1 = vx - s(16), y1 = cur_y - s(28), x2 = vx + math.floor(vw / 2), y2 = cur_y + s(12),
-        cb = function() self:setIntensity(fl_int - 1) end,
-    })
-    table.insert(self.hits, {
-        x1 = vx + math.floor(vw / 2), y1 = cur_y - s(28), x2 = x + w - pad + s(16), y2 = cur_y + s(12),
-        cb = function() self:setIntensity(fl_int + 1) end,
-    })
-
-    local bar_y = cur_y + s(16)
     local bar_h = math.max(6, s(7))
-    self.theme:paintThinProgress(bb, x + pad, bar_y, fw, bar_h, fl_max > 0 and (fl_int / fl_max) or 0)
-    table.insert(self.hits, {
-        x1 = x + pad, y1 = bar_y - s(18), x2 = x + pad + fw, y2 = bar_y + bar_h + s(18),
-        cb = function(tx)
-            local ratio = (tx - (x + pad)) / math.max(1, fw)
-            self:setIntensity(ratio * fl_max)
-        end,
-    })
 
-    cur_y = bar_y + s(is_l and 40 or 46)
-    local presets = {
-        { label = "Mín", val = 1 },
-        { label = "25%", val = math.floor(fl_max * 0.25 + 0.5) },
-        { label = "50%", val = math.floor(fl_max * 0.50 + 0.5) },
-        { label = "75%", val = math.floor(fl_max * 0.75 + 0.5) },
-        { label = "Máx", val = fl_max },
-    }
-    local pcol = math.floor(fw / #presets)
-    for i, pr in ipairs(presets) do
-        local bx = x + pad + (i - 1) * pcol
-        local lw = RenderText:sizeUtf8Text(0, pcol, f.sub, pr.label, true).x
-        local lx = bx + math.floor((pcol - lw) / 2)
-        local is_cur = (math.abs(fl_int - pr.val) <= 1) and fl_on
-        self.theme:paintText(bb, lx, cur_y, f.sub, pr.label, is_cur and c.fg or c.dim, pcol, c.shadow)
-        if is_cur then
-            bb:paintRect(lx, cur_y + s(7), lw, math.max(2, s(2)), c.line)
-        end
+    if has_fl then
+        -- 1. BRILLO (Slider + Presets rápidos)
+        self.theme:paintText(bb, x + pad, cur_y, f.cat, "1. Brillo", c.sub, fw, c.shadow)
+        local val_str = string.format("◄   %d / %d   ►", fl_int, fl_max)
+        local vw = RenderText:sizeUtf8Text(0, fw, f.cat, val_str, true).x
+        local vx = x + w - pad - vw
+        self.theme:paintText(bb, vx, cur_y, f.cat, val_str, c.fg, nil, c.shadow)
+
+        local fl_step = (fl_max >= 80) and 5 or 1
         table.insert(self.hits, {
-            x1 = bx, y1 = cur_y - s(24), x2 = bx + pcol, y2 = cur_y + s(20),
-            cb = function() self:setIntensity(pr.val) end,
-        })
-    end
-
-    cur_y = cur_y + gap_sec
-
-    -- 2. CALIDEZ (Natural Light)
-    if has_warm then
-        self.theme:paintText(bb, x + pad, cur_y, f.cat, "2. Calidez", c.sub, fw, c.shadow)
-        local w_str = string.format("◄   %d%%   ►", fl_warm)
-        local ww = RenderText:sizeUtf8Text(0, fw, f.cat, w_str, true).x
-        local wx = x + w - pad - ww
-        self.theme:paintText(bb, wx, cur_y, f.cat, w_str, c.fg, nil, c.shadow)
-
-        table.insert(self.hits, {
-            x1 = wx - s(16), y1 = cur_y - s(28), x2 = wx + math.floor(ww / 2), y2 = cur_y + s(12),
-            cb = function() self:setWarmth(fl_warm - 5) end,
+            x1 = vx - s(16), y1 = cur_y - s(28), x2 = vx + math.floor(vw / 2), y2 = cur_y + s(12),
+            cb = function() self:setIntensity(fl_int - fl_step) end,
         })
         table.insert(self.hits, {
-            x1 = wx + math.floor(ww / 2), y1 = cur_y - s(28), x2 = x + w - pad + s(16), y2 = cur_y + s(12),
-            cb = function() self:setWarmth(fl_warm + 5) end,
+            x1 = vx + math.floor(vw / 2), y1 = cur_y - s(28), x2 = x + w - pad + s(16), y2 = cur_y + s(12),
+            cb = function() self:setIntensity(fl_int + fl_step) end,
         })
 
-        local wbar_y = cur_y + s(16)
-        self.theme:paintThinProgress(bb, x + pad, wbar_y, fw, bar_h, fl_warm / 100)
+        local bar_y = cur_y + s(16)
+        self.theme:paintThinProgress(bb, x + pad, bar_y, fw, bar_h, fl_max > 0 and (fl_int / fl_max) or 0)
         table.insert(self.hits, {
-            x1 = x + pad, y1 = wbar_y - s(18), x2 = x + pad + fw, y2 = wbar_y + bar_h + s(18),
+            x1 = x + pad, y1 = bar_y - s(18), x2 = x + pad + fw, y2 = bar_y + bar_h + s(18),
             cb = function(tx)
                 local ratio = (tx - (x + pad)) / math.max(1, fw)
-                self:setWarmth(ratio * 100)
+                self:setIntensity(ratio * fl_max)
             end,
         })
-        cur_y = wbar_y + gap_sec
-    end
 
-    -- 3. LUZ FRONTAL (Checkbox cuadrado oficial PSP)
-    local csz = s(24)
-    self.theme:paintCheckbox(bb, x + pad, cur_y - csz + s(4), csz, fl_on)
-    self.theme:paintText(bb, x + pad + csz + s(16), cur_y, f.item,
-        fl_on and "3. Luz frontal: Encendida" or "3. Luz frontal: Apagada",
-        c.fg, fw - csz, c.shadow)
-    table.insert(self.hits, {
-        x1 = x + pad, y1 = cur_y - s(28), x2 = x + w - pad, y2 = cur_y + s(20),
-        cb = function()
-            if self.powerd and self.powerd.toggleFrontlight then
-                pcall(self.powerd.toggleFrontlight, self.powerd)
-                UIManager:setDirty(self, "ui")
+        cur_y = bar_y + s(is_l and 40 or 46)
+        local presets = {
+            { label = "Mín", val = 1 },
+            { label = "25%", val = math.floor(fl_max * 0.25 + 0.5) },
+            { label = "50%", val = math.floor(fl_max * 0.50 + 0.5) },
+            { label = "75%", val = math.floor(fl_max * 0.75 + 0.5) },
+            { label = "Máx", val = fl_max },
+        }
+        local pcol = math.floor(fw / #presets)
+        for i, pr in ipairs(presets) do
+            local bx = x + pad + (i - 1) * pcol
+            local lw = RenderText:sizeUtf8Text(0, pcol, f.sub, pr.label, true).x
+            local lx = bx + math.floor((pcol - lw) / 2)
+            local is_cur = (math.abs(fl_int - pr.val) <= fl_step) and fl_on
+            self.theme:paintText(bb, lx, cur_y, f.sub, pr.label, is_cur and c.fg or c.dim, pcol, c.shadow)
+            if is_cur then
+                bb:paintRect(lx, cur_y + s(7), lw, math.max(2, s(2)), c.line)
             end
-        end,
-    })
+            table.insert(self.hits, {
+                x1 = bx, y1 = cur_y - s(24), x2 = bx + pcol, y2 = cur_y + s(20),
+                cb = function() self:setIntensity(pr.val) end,
+            })
+        end
 
-    cur_y = cur_y + gap_sec
+        cur_y = cur_y + gap_sec
+
+        -- 2. CALIDEZ (Natural Light)
+        if has_warm then
+            local warm_pct = math.floor((fl_warm / math.max(1, warm_max)) * 100 + 0.5)
+            local w_step = (warm_max >= 50) and 5 or 1
+            self.theme:paintText(bb, x + pad, cur_y, f.cat, "2. Calidez", c.sub, fw, c.shadow)
+            local w_str = string.format("◄   %d%%   ►", warm_pct)
+            local ww = RenderText:sizeUtf8Text(0, fw, f.cat, w_str, true).x
+            local wx = x + w - pad - ww
+            self.theme:paintText(bb, wx, cur_y, f.cat, w_str, c.fg, nil, c.shadow)
+
+            table.insert(self.hits, {
+                x1 = wx - s(16), y1 = cur_y - s(28), x2 = wx + math.floor(ww / 2), y2 = cur_y + s(12),
+                cb = function() self:setWarmth(fl_warm - w_step) end,
+            })
+            table.insert(self.hits, {
+                x1 = wx + math.floor(ww / 2), y1 = cur_y - s(28), x2 = x + w - pad + s(16), y2 = cur_y + s(12),
+                cb = function() self:setWarmth(fl_warm + w_step) end,
+            })
+
+            local wbar_y = cur_y + s(16)
+            self.theme:paintThinProgress(bb, x + pad, wbar_y, fw, bar_h, fl_warm / math.max(1, warm_max))
+            table.insert(self.hits, {
+                x1 = x + pad, y1 = wbar_y - s(18), x2 = x + pad + fw, y2 = wbar_y + bar_h + s(18),
+                cb = function(tx)
+                    local ratio = (tx - (x + pad)) / math.max(1, fw)
+                    self:setWarmth(ratio * warm_max)
+                end,
+            })
+            cur_y = wbar_y + gap_sec
+        end
+
+        -- 3. LUZ FRONTAL (Checkbox cuadrado oficial PSP)
+        local csz = s(24)
+        self.theme:paintCheckbox(bb, x + pad, cur_y - csz + s(4), csz, fl_on)
+        self.theme:paintText(bb, x + pad + csz + s(16), cur_y, f.item,
+            fl_on and "3. Luz frontal: Encendida" or "3. Luz frontal: Apagada",
+            c.fg, fw - csz, c.shadow)
+        table.insert(self.hits, {
+            x1 = x + pad, y1 = cur_y - s(28), x2 = x + w - pad, y2 = cur_y + s(20),
+            cb = function()
+                if self.powerd and self.powerd.toggleFrontlight then
+                    pcall(self.powerd.toggleFrontlight, self.powerd)
+                    UIManager:setDirty(self, "ui")
+                end
+            end,
+        })
+
+        cur_y = cur_y + gap_sec
+    end
 
     -- 4. CONTRASTE DEL TEMA (Barra deslizable global 0%..100% sobre TODO el tema!)
     local cur_ct = EXMBTheme.getThemeContrast()
-    self.theme:paintText(bb, x + pad, cur_y, f.cat, "4. Contraste del tema", c.sub, fw, c.shadow)
+    self.theme:paintText(bb, x + pad, cur_y, f.cat, has_fl and "4. Contraste del tema" or "Contraste del tema", c.sub, fw, c.shadow)
     local ct_str = string.format("◄   %d%%   ►", cur_ct)
     local ctw = RenderText:sizeUtf8Text(0, fw, f.cat, ct_str, true).x
     local ctx = x + w - pad - ctw
@@ -847,12 +858,15 @@ function PSPWallpaperPickerView:buildEntries()
         },
     }
 
-    -- Buscar imágenes personalizadas en carpetas comunes del Kindle
+    -- Buscar imágenes personalizadas en carpetas comunes de cualquier dispositivo KOReader
+    local root = EXMBTheme.getStorageRoot()
+    local ko_dir = DataStorage:getFullDataDir()
     local search_dirs = {
-        "/mnt/us/wallpapers",
-        "/mnt/us/Pictures",
-        "/mnt/us/koreader/backgrounds",
-        "/mnt/us/koreader/screensavers",
+        root .. "/wallpapers",
+        root .. "/Wallpapers",
+        root .. "/Pictures",
+        ko_dir .. "/backgrounds",
+        ko_dir .. "/screensavers",
         self.plugin_path .. "/assets/bg/custom",
     }
     local seen = {}
@@ -968,7 +982,7 @@ function PSPWallpaperPickerView:paintTo(bb, x, y)
     end
 
     -- Nota discreta para añadir imágenes propias
-    local hint = "Añade fondos .png/.jpg en /mnt/us/wallpapers para verlos aquí"
+    local hint = "Añade fondos .png/.jpg en " .. EXMBTheme.getStorageRoot() .. "/wallpapers"
     local hw = RenderText:sizeUtf8Text(0, w - s(32), f.small, hint, true).x
     self.theme:paintText(bb, x + math.floor((w - hw) / 2), y + h - s(56), f.small, hint, c.sub, w - s(32), c.shadow)
 

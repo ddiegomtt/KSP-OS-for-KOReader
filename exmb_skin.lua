@@ -771,7 +771,7 @@ function EXMBSkin.install(plugin_path)
                 if self._ksp_is_usb then
                     -- Pantalla completa oficial Sony PSP Modo USB (KindleMTP vivo!)
                     theme:paintWave(bb, 0, 0, w, h)
-                    theme:paintTopStrip(bb, 0, 0, w, "Conexión USB · KindleMTP", nil)
+                    theme:paintTopStrip(bb, 0, 0, w, "Conexión USB", nil)
 
                     local cx = math.floor(w / 2)
                     local ic_y = math.floor(h * 0.36)

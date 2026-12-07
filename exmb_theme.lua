@@ -8,6 +8,7 @@ local RenderImage = require("ui/renderimage")
 local RenderText = require("ui/rendertext")
 local Screen = Device.screen
 local ffi = require("ffi")
+local lfs = require("libs/libkoreader-lfs")
 local util = require("util")
 
 local EXMBTheme = {}
@@ -51,14 +52,63 @@ local function getContrastLUT(level)
     return lut
 end
 
--- Aplica curva de contraste global (0..100, 50=normal) a TODO el tema pintado en el framebuffer BB8
+-- Detecta la raíz de almacenamiento del usuario en cualquier plataforma KOReader
+-- (Kindle, Kobo, PocketBook, Android/Boox, Cervantes, Linux/macOS Desktop)
+function EXMBTheme.getStorageRoot()
+    local candidates = {}
+    if Device.home_dir and Device.home_dir ~= "" then
+        table.insert(candidates, Device.home_dir)
+    end
+    if Device:isKindle() then
+        table.insert(candidates, "/mnt/us")
+    elseif Device:isKobo() then
+        table.insert(candidates, "/mnt/onboard")
+    elseif Device:isPocketBook() then
+        table.insert(candidates, "/mnt/ext1")
+    elseif Device:isAndroid() then
+        table.insert(candidates, "/sdcard")
+        table.insert(candidates, "/storage/emulated/0")
+    end
+    local home_set = G_reader_settings and G_reader_settings:readSetting("home_dir")
+    if home_set and home_set ~= "" then table.insert(candidates, home_set) end
+    local env_home = os.getenv("HOME")
+    if env_home and env_home ~= "" then table.insert(candidates, env_home) end
+    table.insert(candidates, "/mnt/us")
+    table.insert(candidates, "/mnt/onboard")
+    table.insert(candidates, DataStorage:getFullDataDir())
+
+    for _, dir in ipairs(candidates) do
+        if dir and lfs.attributes(dir, "mode") == "directory" then
+            return dir:gsub("/+$", "")
+        end
+    end
+    return DataStorage:getFullDataDir()
+end
+
+function EXMBTheme.supportsKindleBootAutostart()
+    return Device:isKindle()
+        and lfs.attributes("/etc/upstart", "mode") == "directory"
+        and lfs.attributes("/mnt/us/koreader/koreader.sh", "mode") == "file"
+end
+
+-- Aplica curva de contraste global (0..100, 50=normal) a TODO el tema en BB8, RGB32 y RGB24
 function EXMBTheme:applyContrast(bb, rx, ry, rw, rh)
     local level = EXMBTheme.getThemeContrast()
     if level == 50 or not bb then return end
     local lut = getContrastLUT(level)
     if not lut then return end
     pcall(function()
-        if bb:getType() ~= Blitbuffer.TYPE_BB8 then return end
+        local btype = bb:getType()
+        local bpp = 0
+        if btype == Blitbuffer.TYPE_BB8 then
+            bpp = 1
+        elseif btype == Blitbuffer.TYPE_BBRGB32 then
+            bpp = 4
+        elseif btype == Blitbuffer.TYPE_BBRGB24 then
+            bpp = 3
+        else
+            return
+        end
         local data = bb.data
         if not data then return end
         local stride = tonumber(bb.stride)
@@ -72,10 +122,32 @@ function EXMBTheme:applyContrast(bb, rx, ry, rw, rh)
             x1 = math.min(bw - 1, px + pw - 1)
             y1 = math.min(bh - 1, py + ph - 1)
         end
-        for py = y0, y1 do
-            local row = data + py * stride
-            for px = x0, x1 do
-                row[px] = lut[row[px]]
+        if bpp == 1 then
+            for py = y0, y1 do
+                local row = data + py * stride
+                for px = x0, x1 do
+                    row[px] = lut[row[px]]
+                end
+            end
+        elseif bpp == 4 then
+            for py = y0, y1 do
+                local row = data + py * stride
+                for px = x0, x1 do
+                    local off = px * 4
+                    row[off]     = lut[row[off]]
+                    row[off + 1] = lut[row[off + 1]]
+                    row[off + 2] = lut[row[off + 2]]
+                end
+            end
+        else
+            for py = y0, y1 do
+                local row = data + py * stride
+                for px = x0, x1 do
+                    local off = px * 3
+                    row[off]     = lut[row[off]]
+                    row[off + 1] = lut[row[off + 1]]
+                    row[off + 2] = lut[row[off + 2]]
+                end
             end
         end
     end)
@@ -189,7 +261,9 @@ function EXMBTheme.applyBootStyle(plugin_path, style_id)
         local src = plugin_path .. "/assets/boot/boot_" .. style_id .. ".png"
         if util.fileExists(src) then
             copyBinaryFile(src, plugin_path .. "/assets/boot/boot_ksp.png")
-            copyBinaryFile(src, "/mnt/us/koreader/boot_ksp.png")
+            if lfs.attributes("/mnt/us/koreader", "mode") == "directory" then
+                copyBinaryFile(src, "/mnt/us/koreader/boot_ksp.png")
+            end
         end
     end
     return style_id
@@ -410,7 +484,7 @@ function EXMBTheme:paintWave(bb, x, y, w, h)
                 file_do_cache = false,
                 width = w,
                 height = h,
-                scale_factor = 0,
+                scale_factor = nil, -- Estira limpio a pantalla completa en cualquier relación de aspecto (3:4, 9:20, 16:9)
                 alpha = false,
                 is_icon = true,
             }
@@ -764,17 +838,20 @@ function EXMBTheme:paintStatusClock(bb, x, y, w, container_h, custom_y)
         end
     end
 
+    local has_batt = Device:hasBattery()
     local status_str = os.date("%d/%m %H:%M")
     local stat_w = RenderText:sizeUtf8Text(0, w, f.stat, status_str, true).x
-    local batt_w = s(38)
-    local bolt_extra = is_charging and s(20) or 0
+    local batt_w = has_batt and s(38) or 0
+    local bolt_extra = (has_batt and is_charging) and s(20) or 0
     local margin_r = math.floor(w * 0.022)
     local stat_y = custom_y
         or (container_h and (y + math.floor(container_h * 0.68)))
         or (y + math.max(s(32), math.floor(Screen:getHeight() * 0.06)))
 
-    self:paintText(bb, x + w - stat_w - batt_w - bolt_extra - margin_r - s(8), stat_y, f.stat, status_str, c.fg, nil, c.shadow)
-    self:paintBattery(bb, x + w - batt_w - margin_r + s(4), stat_y - s(16), batt, is_charging)
+    self:paintText(bb, x + w - stat_w - batt_w - bolt_extra - margin_r - (has_batt and s(8) or 0), stat_y, f.stat, status_str, c.fg, nil, c.shadow)
+    if has_batt then
+        self:paintBattery(bb, x + w - batt_w - margin_r + s(4), stat_y - s(16), batt, is_charging)
+    end
 
     return {
         x1 = x + w - math.max(stat_w + batt_w + bolt_extra + s(32), s(185)) - margin_r,

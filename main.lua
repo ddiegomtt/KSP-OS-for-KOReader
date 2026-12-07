@@ -82,12 +82,10 @@ function EXMB:onOpenEXMBReaderPanel()
 end
 
 function EXMB:onOpenEXMBFrontlight()
-    if Device:hasFrontlight() then
-        UIManager:show(Dialogs.PSPFrontlightView:new{
-            plugin_path = self.path,
-            theme_id = EXMBTheme.getSavedTheme(),
-        })
-    end
+    UIManager:show(Dialogs.PSPFrontlightView:new{
+        plugin_path = self.path,
+        theme_id = EXMBTheme.getSavedTheme(),
+    })
     return true
 end
 
@@ -237,47 +235,49 @@ function EXMB:addToMainMenu(menu_items)
         end,
     })
 
-    table.insert(sub, {
-        text_func = function()
-            return self:isBootAutostartInstalled()
-                and _("Arranque Kindle en KOReader (Activado)")
-                or _("Arranque Kindle en KOReader (Desactivado)")
-        end,
-        sub_item_table = {
-            {
-                text_func = function()
-                    local st = EXMBTheme.getBootStyle()
-                    return _("Estilo pantalla de carga: ") .. (EXMBTheme.BOOT_STYLE_LABELS[st] or st)
-                end,
-                callback = function(touchmenu_instance)
-                    EXMBTheme.cycleBootStyle(self.path)
-                    if touchmenu_instance and touchmenu_instance.updateItems then
-                        touchmenu_instance:updateItems()
-                    end
-                end,
+    if EXMBTheme.supportsKindleBootAutostart() then
+        table.insert(sub, {
+            text_func = function()
+                return self:isBootAutostartInstalled()
+                    and _("Arranque Kindle en KOReader (Activado)")
+                    or _("Arranque Kindle en KOReader (Desactivado)")
+            end,
+            sub_item_table = {
+                {
+                    text_func = function()
+                        local st = EXMBTheme.getBootStyle()
+                        return _("Estilo pantalla de carga: ") .. (EXMBTheme.BOOT_STYLE_LABELS[st] or st)
+                    end,
+                    callback = function(touchmenu_instance)
+                        EXMBTheme.cycleBootStyle(self.path)
+                        if touchmenu_instance and touchmenu_instance.updateItems then
+                            touchmenu_instance:updateItems()
+                        end
+                    end,
+                },
+                {
+                    text = _("Instalar arranque automático en KOReader"),
+                    callback = function()
+                        self:runBootScript(
+                            "instalar_arranque_koreader.sh",
+                            _("¿Instalar el arranque automático para que el Kindle encienda directamente en KOReader?"),
+                            _("Arranque automático instalado.")
+                        )
+                    end,
+                },
+                {
+                    text = _("Desinstalar arranque automático en KOReader"),
+                    callback = function()
+                        self:runBootScript(
+                            "desinstalar_arranque_koreader.sh",
+                            _("¿Desinstalar el arranque automático de KOReader y restaurar el inicio normal del Kindle?"),
+                            _("Arranque automático desinstalado.")
+                        )
+                    end,
+                },
             },
-            {
-                text = _("Instalar arranque automático en KOReader"),
-                callback = function()
-                    self:runBootScript(
-                        "instalar_arranque_koreader.sh",
-                        _("¿Instalar el arranque automático para que el Kindle encienda directamente en KOReader?"),
-                        _("Arranque automático instalado.")
-                    )
-                end,
-            },
-            {
-                text = _("Desinstalar arranque automático en KOReader"),
-                callback = function()
-                    self:runBootScript(
-                        "desinstalar_arranque_koreader.sh",
-                        _("¿Desinstalar el arranque automático de KOReader y restaurar el inicio normal del Kindle?"),
-                        _("Arranque automático desinstalado.")
-                    )
-                end,
-            },
-        },
-    })
+        })
+    end
 
     menu_items.kspos_menu = {
         text = _("KSP OS"),

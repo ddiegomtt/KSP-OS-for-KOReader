@@ -1,47 +1,45 @@
 <p align="center">
-  <img src="assets/logo_ksp_os.png" alt="KSP OS for KOReader" width="760" />
+  <img src="assets/logo_ksp_os.png" alt="KSP OS for KOReader" width="100%" />
 </p>
 
-# KSP OS for KOReader
+<h1 align="center">KSP OS for KOReader</h1>
 
-Una interfaz estilo **Sony PSP · XMB** para [KOReader](https://github.com/koreader/koreader), pensada y calibrada para pantallas E-Ink en escala de grises.
+<p align="center">
+  <strong>Sony PSP XMB native interface plugin for KOReader · Universal (Kindle · Kobo · PocketBook · Android / Boox · Desktop)</strong>
+</p>
 
-Hecha para el **Kindle Paperwhite de 12.ª generación / Paperwhite 6** (7", 1272 × 1696, 300 PPI, Carta 1300).
+---
 
-> **Estado:** en desarrollo activo y pruebas en hardware real. Mantén siempre una copia de respaldo de tu carpeta `koreader` antes de instalar o actualizar.
+## Compatible Devices / Dispositivos compatibles
 
-## ¿Para qué sirve?
+**KSP OS `v2.0.0`** automatically adapts storage roots, screen aspect ratios, frontlight/warmth ranges, USB transfer (`KindleMTP` / `USBMS`), hardware buttons, and color/E-Ink buffers (`BB8`, `RGB32`, `RGB24`) across:
 
-KOReader es un lector muy completo, pero su interfaz es técnica y llena de listas. **KSP OS** es un plugin (`kspos.koplugin`) que reemplaza la pantalla principal y añade controles rápidos inspirados en la **Cross Media Bar (XMB)** de PlayStation Portable, sin quitar nada de lo que KOReader ya hace: tus libros, mangas, ajustes y plugins siguen funcionando igual.
+- **Kindle** (Paperwhite, Oasis, Scribe, Basic, Colorsoft — includes optional Upstart boot splash & autostart)
+- **Kobo** (Clara, Libra, Sage, Forma, Elipsa, Colour — full hardware page-turn button & USBMS support)
+- **PocketBook** (Era, InkPad, Verse — `/mnt/ext1` & physical keys)
+- **Android / Onyx Boox / Bigme / Meebook** (`/sdcard` & full-bleed aspect ratio scaling)
+- **Linux / macOS Desktop & Emulator** (keyboard navigation + live contrast LUT)
 
-## Qué incluye
+---
 
-- **Inicio XMB clásico (cruz horizontal y vertical):** categorías dedicadas con iconos propios para *Ajustes*, *Leyendo*, *Biblioteca* (libros y mangas juntos), *Libros*, *Manga* (icono 「バン！」 estilo PSP), *Colecciones* y *Red*, logo **KSP OS** arriba a la derecha con reloj y batería PSP `[|||]`, y barra inferior directa con **`○ Salir`**, **`□ Fondo`** y **`△ Opciones`**.
-- **Carátulas reales estilo menú de juegos de PSP (`ICON0`):** cada libro o manga muestra su portada real flotando sobre sombra Gaussiana prerenderizada y marco blanco en el título activo, con caché ligera en disco para desplazamiento instantáneo en E-Ink.
-- **Selector de fondo de pantalla (`□ Fondo`):** cambia entre las 3 ondas calibradas a 16 grises E-Ink (*PSP Clásico Oscuro*, *PSP Plata Oficial*, *Papel E-Ink Claro*) o elige cualquier imagen `.png`/`.jpg` propia desde `/mnt/us/wallpapers` (o `/mnt/us/Pictures`).
-- **Gráficos 100 % prerenderizados para E-Ink:** ondas vectoriales calibradas a la paleta nativa de 16 grises (sin degradados que pixeleen), 84 iconos PNG con curvas Bézier suaves y sombras/transparencias prerenderizadas para máximo contraste y bajo uso de RAM (`file_do_cache = false`).
-- **3 temas visuales integrados:** *PSP Clásico Oscuro*, *PSP Plata Oficial* y *Papel E-Ink Claro* (en vertical y horizontal PSP).
-- **Panel lateral derecho oficial (`△ Opciones`):** accesible desde la esquina inferior derecha, tocando el reloj/batería o manteniendo pulsado cualquier libro/manga. Permite abrir, ver ficha con portada real, ajustar brillo y calidez, alternar Wi-Fi, modo noche, tema, rotación, refresco completo o suspender el Kindle.
-- **Pantallas propias del sistema:** Ficha del libro con portada real sobre sombra suave, Brillo y Calidez táctil con checkbox PSP, confirmaciones y pantalla de conexión USB (KindleMTP).
-- **Lector KOReader y Meguru rediseñados en estilo PSP:** al tocar arriba o abajo dentro de cualquier EPUB, PDF o manga en Meguru se abren automáticamente el menú superior translúcido PSP (con botón directo `‹ KSP OS` para volver al inicio) y el panel inferior de control PSP (compatible con CreOptions, KoptOptions y las 5 pestañas de Meguru: lectura R→L, dos páginas, gutter, panel view, rotación, tono e info), con botón `Nativo ›` por si alguna vez quieres el menú original.
-- **Integración con plugins y menús de KOReader:** acceso directo desde el XMB a todos los ajustes nativos de KOReader, además de [Meguru](https://github.com/Craftwork2720/meguru.koplugin), [Rakuyomi](https://github.com/hanatsumi/rakuyomi), OPDS, Calibre y KindleMTP.
-- **Pantalla de reposo KSP OS (Vertical y Horizontal):** salvapantallas estilo PSP (*KSP OS · Kindle Station Portable*) prerenderizado a 16 grises E-Ink que respeta automáticamente la orientación actual del Kindle y tu tema activo (*Clásico*, *Plata* o *Papel*), activable/desactivable desde Ajustes.
-- **Actualización del sistema desde el Kindle (OTA GitHub):** pantalla de búsqueda, confirmación y barra de carga estilo *System Update* de PSP que descarga e instala el paquete directamente desde GitHub.
+## Features / Características
 
-## Instalar
+- **Authentic Sony PSP XMB Home:** 8 categories (*Ajustes*, *Leyendo*, *Biblioteca*, *Libros*, *Manga*, *Archivos*, *Colecciones*, *Red*), top-left 90° geometric `KSP OS` logo, live clock + charging battery indicator, and real **`ICON0`** book/manga covers with adaptive shadows & borders.
+- **9 Built-in 16-Gray E-Ink Silk Waves (Portrait & Landscape):** 3 wave families (**Horizonte**, **Niebla**, **Clásico**) × 3 tones (**Oscuro**, **Plata**, **Claro**) — zero pixelation/dithering on E-Ink, plus custom `.png`/`.jpg` wallpaper support in `<storage>/wallpapers`.
+- **Live Global Theme Contrast Slider (`0%–100%`):** in **`△ Opciones › Brillo, calidez y contraste`**, control **Brightness**, **Warmth**, **Frontlight toggle**, and a real-time FFI LUT **Theme Contrast** slider affecting the entire UI.
+- **PSP Reader, Meguru & System Dialog Skin:** zero-ghosting `"flashui"` region refresh on bottom/top reader menus (EPUB, PDF, and Meguru's 5 curated tabs), plus Sony PSP styling for KOReader notifications, *"Opening book..."*, confirmations, and live USB/MTP transfer screens.
+- **Subdivided Settings:** dedicated **Configuración de KSP OS** separated cleanly from KOReader's native top-menu tabs.
+- **Built-in GitHub OTA Updater:** check, download, and install updates right from your e-reader (**Ajustes › Configuración de KSP OS › Actualización del sistema**).
 
-1. Descarga `KSP-OS-vX.Y.Z.zip` desde [Releases](https://github.com/ddiegomtt/KSP-OS-for-KOReader/releases).
-2. Copia la carpeta `kspos.koplugin` dentro de `koreader/plugins/` en tu Kindle *(si tenías la versión anterior `exmb.koplugin`, bórrala para no duplicar el plugin)*.
-3. Reinicia KOReader y entra en **Herramientas › KSP OS › Abrir KSP OS** *(puedes activar «Abrir KSP OS al iniciar KOReader» desde el mismo menú o desde Ajustes del XMB)*.
+---
 
-## Actualizar desde el Kindle
+## Installation / Instalación
 
-Ve a **Ajustes › Actualización del sistema › Buscar actualización (GitHub)**.
-
-Comprueba si existe una versión más reciente en este repositorio, muestra las notas de la versión, pide confirmación antes de descargar e instalar y ofrece reiniciar KOReader al finalizar.
-
-## Créditos e inspiración
-
-- El diseño se inspira en la interfaz **XMB (Cross Media Bar)** de **PlayStation Portable (PSP)** de Sony. Este proyecto es independiente: no está afiliado ni respaldado por Sony Interactive Entertainment y todos sus iconos, ondas y recursos fueron redibujados desde cero para E-Ink.
-- Funciona sobre [KOReader](https://github.com/koreader/koreader) (AGPL-3.0).
-- **Meguru** (de Craftwork2720), **Rakuyomi** y **KindleMTP** pertenecen a sus respectivos autores; **KSP OS** solo se integra con ellos cuando están instalados y no incluye su código.
+1. Download **`KSP-OS-v2.0.0.zip`** from [Releases](https://github.com/ddiegomtt/KSP-OS-for-KOReader/releases).
+2. Extract the **`kspos.koplugin`** folder into your KOReader `plugins/` directory:
+   - **Kindle:** `/mnt/us/koreader/plugins/kspos.koplugin`
+   - **Kobo:** `.adds/koreader/plugins/kspos.koplugin`
+   - **PocketBook:** `applications/koreader/plugins/kspos.koplugin`
+   - **Android / Boox:** `koreader/plugins/kspos.koplugin`
+3. Restart KOReader and open **Tools › KSP OS › Abrir KSP OS**.
+4. *(Optional)* Enable **Abrir KSP OS al iniciar KOReader** inside **Ajustes › Configuración de KSP OS**.

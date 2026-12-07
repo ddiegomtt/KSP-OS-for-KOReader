@@ -76,7 +76,97 @@ function XMBView:init()
     self.drill_stack = {}
 
     self:updateLayoutMetrics()
+    self:registerHardwareKeys()
     self:buildCategories()
+end
+
+function XMBView:registerHardwareKeys()
+    if not (Device:hasKeys() or Device:hasDPad()) then return end
+    local Input = Device.input
+    self.key_events = {
+        KeyDown  = { { Input.group.PgFwd }, { "Down" } },
+        KeyUp    = { { Input.group.PgBack }, { "Up" } },
+        KeyLeft  = { { "Left" } },
+        KeyRight = { { "Right" } },
+        KeyPress = { { "Press" }, { "Enter" }, { "Center" } },
+        KeyBack  = { { Input.group.Back } },
+    }
+end
+
+function XMBView:onKeyDown()
+    if self.quick_open then
+        local max_q = #self.hit_quick_rows
+        if self.quick_focus < max_q then
+            self.quick_focus = self.quick_focus + 1
+            UIManager:setDirty(self, "ui")
+        end
+        return true
+    end
+    local items = self:getActiveItems()
+    if self.item_index < #items then
+        self.item_index = self.item_index + 1
+        self:triggerRefresh()
+    end
+    return true
+end
+
+function XMBView:onKeyUp()
+    if self.quick_open then
+        if self.quick_focus > 1 then
+            self.quick_focus = self.quick_focus - 1
+            UIManager:setDirty(self, "ui")
+        end
+        return true
+    end
+    if self.item_index > 1 then
+        self.item_index = self.item_index - 1
+        self:triggerRefresh()
+    end
+    return true
+end
+
+function XMBView:onKeyLeft()
+    if self.quick_open then
+        self.quick_open = false
+        UIManager:setDirty(self, "ui")
+        return true
+    end
+    if #self.drill_stack > 0 then
+        self:popDrill()
+    else
+        self:switchCategory(self.cat_index - 1)
+    end
+    return true
+end
+
+function XMBView:onKeyRight()
+    if self.quick_open then return true end
+    self:switchCategory(self.cat_index + 1)
+    return true
+end
+
+function XMBView:onKeyPress()
+    if self.quick_open then
+        local row = self.hit_quick_rows[self.quick_focus]
+        if row and row.action then row.action() end
+        return true
+    end
+    self:activateCurrentItem()
+    return true
+end
+
+function XMBView:onKeyBack()
+    if self.quick_open then
+        self.quick_open = false
+        UIManager:setDirty(self, "ui")
+        return true
+    end
+    if #self.drill_stack > 0 then
+        self:popDrill()
+        return true
+    end
+    self:promptExitChoice()
+    return true
 end
 
 function XMBView:updateLayoutMetrics()
@@ -128,13 +218,22 @@ function XMBView:exitToKindle()
     end)
 end
 
+function XMBView:getExitSystemLabel()
+    if Device:isKindle() then return "Salir a Kindle" end
+    if Device:isKobo() then return "Salir a Nickel (Kobo)" end
+    if Device:isPocketBook() then return "Salir a PocketBook" end
+    if Device:isAndroid() then return "Salir a Android" end
+    return "Salir de KOReader"
+end
+
 function XMBView:promptExitChoice()
+    local sys_lbl = self:getExitSystemLabel()
     UIManager:show(Dialogs.PSPConfirmDialog:new{
         plugin_path = self.plugin_path,
         theme_id = self.theme.theme,
         header = "Salir de KSP OS",
-        message = "¿Quieres salir de KOReader para volver al Kindle normal, o ir al explorador nativo de KOReader?",
-        ok_text = "Salir al Kindle normal",
+        message = "¿Quieres cerrar KOReader por completo, o volver al explorador nativo de KOReader?",
+        ok_text = sys_lbl,
         cancel_text = "Ir a KOReader nativo",
         onConfirm = function()
             self:exitToKindle()
@@ -490,7 +589,7 @@ function XMBView:buildSystemUpdateItems()
         },
         {
             title = "Versión instalada: KSP OS v" .. EXMBUpdater.VERSION,
-            sub = "Kindle Paperwhite 6 · Assets E-Ink 16-grises prerenderizados",
+            sub = (Device.model or "KOReader") .. " · Assets PSP 16-grises prerenderizados",
             icon = "ic_info",
             action = function() end,
         },
@@ -507,7 +606,7 @@ function XMBView:buildKSPSettingsItems()
     local reader_skin = EXMBSkin.isReaderSkinEnabled()
     local repo = EXMBUpdater.getRepo()
 
-    return {
+    local items = {
         {
             title = "Volver",
             sub = "Volver a Ajustes",
@@ -586,34 +685,6 @@ function XMBView:buildKSPSettingsItems()
             end,
         },
         {
-            title = "Estilo de pantalla de carga (Boot PSP)",
-            sub = (EXMBTheme.BOOT_STYLE_LABELS[EXMBTheme.getBootStyle()] or "PSP Horizonte Oscuro") .. " (toca para cambiar)",
-            icon = "ic_view",
-            action = function()
-                EXMBTheme.cycleBootStyle(self.plugin_path)
-                self:refreshCurrentDrill()
-                self:triggerRefresh()
-            end,
-        },
-        {
-            title = "Instalar arranque del Kindle en KOReader",
-            sub = (lfs.attributes("/etc/upstart/koreader-autostart.conf", "mode") == "file" and lfs.attributes("/mnt/us/ENABLE_KOREADER_BOOT", "mode") == "file")
-                and "● Ya instalado (toca para reinstalar)"
-                or "○ No instalado (ejecuta instalar_arranque_koreader.sh)",
-            icon = "sub_setting",
-            action = function()
-                self:runBootAutostartScript("instalar_arranque_koreader.sh", "Instalar arranque en KOReader", "¿Instalar el arranque automático para que el Kindle encienda directo en KOReader?")
-            end,
-        },
-        {
-            title = "Desinstalar arranque del Kindle en KOReader",
-            sub = "Ejecuta desinstalar_arranque_koreader.sh y restaura inicio normal",
-            icon = "sub_back",
-            action = function()
-                self:runBootAutostartScript("desinstalar_arranque_koreader.sh", "Desinstalar arranque en KOReader", "¿Desinstalar el arranque automático de KOReader y restaurar el inicio normal del Kindle?")
-            end,
-        },
-        {
             title = "Rotar pantalla (Horizontal PSP / Vertical)",
             sub = (self.dimen.w > self.dimen.h) and "Actual: Horizontal PSP" or "Actual: Vertical",
             icon = "ic_rotate",
@@ -627,16 +698,56 @@ function XMBView:buildKSPSettingsItems()
         },
         {
             title = "Refresco completo de pantalla",
-            sub = "Elimina ghosting Carta 1300",
+            sub = Device:hasEinkScreen() and "Elimina ghosting E-Ink" or "Redibuja toda la interfaz",
             icon = "ic_tone",
             action = function()
                 self.refresh_counter = 0
                 UIManager:setDirty(self, "full")
             end,
         },
-        {
-            title = "Conexión USB (KindleMTP)",
-            sub = "Iniciar transferencia MTP por cable USB",
+    }
+
+    -- Arranque automático Upstart y pantalla de carga PSP: solo visible en Kindles compatibles
+    if EXMBTheme.supportsKindleBootAutostart() then
+        table.insert(items, {
+            title = "Estilo de pantalla de carga (Boot PSP)",
+            sub = (EXMBTheme.BOOT_STYLE_LABELS[EXMBTheme.getBootStyle()] or "Horizonte · Oscuro") .. " (toca para cambiar)",
+            icon = "ic_view",
+            action = function()
+                EXMBTheme.cycleBootStyle(self.plugin_path)
+                self:refreshCurrentDrill()
+                self:triggerRefresh()
+            end,
+        })
+        table.insert(items, {
+            title = "Instalar arranque del Kindle en KOReader",
+            sub = (lfs.attributes("/etc/upstart/koreader-autostart.conf", "mode") == "file" and lfs.attributes("/mnt/us/ENABLE_KOREADER_BOOT", "mode") == "file")
+                and "● Ya instalado (toca para reinstalar)"
+                or "○ No instalado (ejecuta instalar_arranque_koreader.sh)",
+            icon = "sub_setting",
+            action = function()
+                self:runBootAutostartScript("instalar_arranque_koreader.sh", "Instalar arranque en KOReader", "¿Instalar el arranque automático para que el Kindle encienda directo en KOReader?")
+            end,
+        })
+        table.insert(items, {
+            title = "Desinstalar arranque del Kindle en KOReader",
+            sub = "Ejecuta desinstalar_arranque_koreader.sh y restaura inicio normal",
+            icon = "sub_back",
+            action = function()
+                self:runBootAutostartScript("desinstalar_arranque_koreader.sh", "Desinstalar arranque en KOReader", "¿Desinstalar el arranque automático de KOReader y restaurar el inicio normal del Kindle?")
+            end,
+        })
+    end
+
+    -- Conexión USB universal (KindleMTP en Kindle, USBMS nativo en Kobo/PocketBook/Cervantes)
+    local has_mtp = self:findMenuItemByKey("kindlemtp") ~= nil
+    local has_usbms = (self:findMenuItemByKey("usbms") ~= nil)
+        or (self:findMenuItemByKey("mass_storage_actions") ~= nil)
+        or (Device.canToggleMassStorage and Device:canToggleMassStorage())
+    if has_mtp or has_usbms then
+        table.insert(items, {
+            title = has_mtp and "Conexión USB (KindleMTP)" or "Conexión USB (Almacenamiento)",
+            sub = has_mtp and "Iniciar transferencia MTP por cable USB" or "Conectar almacenamiento masivo USB",
             icon = "cat_usb",
             action = function()
                 local mtp = self:findMenuItemByKey("kindlemtp")
@@ -649,20 +760,17 @@ function XMBView:buildKSPSettingsItems()
                         return
                     end
                 end
-                local usbms = self:findMenuItemByKey("usbms")
+                local usbms = self:findMenuItemByKey("usbms") or self:findMenuItemByKey("mass_storage_actions")
                 if usbms and type(usbms.callback) == "function" then
                     pcall(usbms.callback, self:makeTouchMenuProxy())
                     return
                 end
-                UIManager:show(Dialogs.PSPUSBView:new{
-                    plugin_path = self.plugin_path,
-                    theme_id = self.theme.theme,
-                    status_text = "KindleMTP no detectado",
-                    sub_text = "Activa o instala kindlemtp.koplugin en Herramientas › Más herramientas › Administración de plugins.",
-                })
+                UIManager:broadcastEvent(Event:new("RequestUSBMS"))
             end,
-        },
-    }
+        })
+    end
+
+    return items
 end
 
 ------------------------------------------------------------------------
@@ -681,7 +789,7 @@ local KOREADER_TOP_TABS_META = {
     },
     ["appbar.tools"] = {
         title = "Herramientas y Plugins",
-        sub = "Meguru, Rakuyomi, KindleMTP, Calibre, estadísticas, parches ›",
+        sub = "Plugins, Calibre, estadísticas, parches, terminal ›",
         icon = "ic_tone",
     },
     ["appbar.search"] = {
@@ -968,10 +1076,18 @@ function XMBView:refreshAfterMutation()
 end
 
 function XMBView:buildCategories()
-    local home_dir = G_reader_settings:readSetting("home_dir") or "/mnt/us/documents"
-    self.books_dir = firstExistingDir({ "/mnt/us/Books", home_dir .. "/Books", home_dir, "/mnt/us/documents" })
-    self.manga_dir = firstExistingDir({ "/mnt/us/Mangas", "/mnt/us/Manga", home_dir .. "/Mangas", home_dir .. "/Manga", home_dir })
-    self.files_dir = firstExistingDir({ "/mnt/us", home_dir })
+    local root = EXMBTheme.getStorageRoot()
+    local home_dir = G_reader_settings:readSetting("home_dir") or root
+    self.books_dir = firstExistingDir({
+        root .. "/Books", root .. "/books", root .. "/Libros", root .. "/eBooks",
+        home_dir .. "/Books", home_dir .. "/books", home_dir,
+        root .. "/documents", root,
+    })
+    self.manga_dir = firstExistingDir({
+        root .. "/Mangas", root .. "/Manga", root .. "/mangas", root .. "/manga", root .. "/Comics",
+        home_dir .. "/Mangas", home_dir .. "/Manga", home_dir, root,
+    })
+    self.files_dir = firstExistingDir({ root, home_dir })
 
     self.categories = {
         { id = "settings",    label = "Ajustes",     icon = "cat_settings",    items = self:buildSettingsItems(),          refresh_fn = function() return self:buildSettingsItems() end },
@@ -1158,6 +1274,21 @@ function XMBView:buildQuickItems()
                 UIManager:setDirty(self, "ui")
             end,
         })
+    else
+        table.insert(q, {
+            title = "Contraste del tema",
+            sub = string.format("Contraste global %d%%", EXMBTheme.getThemeContrast()),
+            action = function()
+                self.quick_open = false
+                UIManager:show(Dialogs.PSPFrontlightView:new{
+                    plugin_path = self.plugin_path,
+                    theme_id = self.theme.theme,
+                    onDone = function()
+                        UIManager:setDirty(self, "full")
+                    end,
+                })
+            end,
+        })
     end
 
     table.insert(q, {
@@ -1229,7 +1360,7 @@ function XMBView:buildQuickItems()
 
     if Device:canSuspend() then
         table.insert(q, {
-            title = "Suspender Kindle",
+            title = "Suspender dispositivo",
             sub = "",
             action = function()
                 self.quick_open = false
@@ -1239,8 +1370,8 @@ function XMBView:buildQuickItems()
     end
 
     table.insert(q, {
-        title = "Salir al Kindle normal",
-        sub = "Cerrar KOReader y volver a Kindle",
+        title = self:getExitSystemLabel(),
+        sub = "Cerrar KOReader por completo",
         action = function()
             self.quick_open = false
             self:exitToKindle()

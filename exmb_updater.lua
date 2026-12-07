@@ -22,7 +22,7 @@ if not ok_nm then NetworkMgr = nil end
 local EXMBTheme = require("exmb_theme")
 
 local EXMBUpdater = {}
-EXMBUpdater.VERSION = "1.9.1"
+EXMBUpdater.VERSION = "2.0.0"
 EXMBUpdater.REPO_KEY = "kspos_github_repo"
 EXMBUpdater.DEFAULT_REPO = "ddiegomtt/KSP-OS-for-KOReader"
 
@@ -299,7 +299,7 @@ function PSPUpdateWizardView:runDownloadAndInstall()
     self.state = "downloading"
     self.progress = 0.05
     self.status_title = "Descargando actualización v" .. tostring(self.release.version) .. "…"
-    self.status_sub = "No apagues ni suspendas tu Kindle durante la actualización."
+    self.status_sub = "No apagues ni suspendas tu dispositivo durante la actualización."
     self:repaintNow()
 
     local expected = tonumber(self.release.expected_size) or 0
