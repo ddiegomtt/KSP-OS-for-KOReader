@@ -546,6 +546,24 @@ function XMBView:buildKSPSettingsItems()
             end,
         },
         {
+            title = "Instalar arranque del Kindle en KOReader",
+            sub = (lfs.attributes("/etc/upstart/koreader-autostart.conf", "mode") == "file" and lfs.attributes("/mnt/us/ENABLE_KOREADER_BOOT", "mode") == "file")
+                and "● Ya instalado (toca para reinstalar)"
+                or "○ No instalado (ejecuta instalar_arranque_koreader.sh)",
+            icon = "sub_setting",
+            action = function()
+                self:runBootAutostartScript("instalar_arranque_koreader.sh", "Instalar arranque en KOReader", "¿Instalar el arranque automático para que el Kindle encienda directo en KOReader?")
+            end,
+        },
+        {
+            title = "Desinstalar arranque del Kindle en KOReader",
+            sub = "Ejecuta desinstalar_arranque_koreader.sh y restaura inicio normal",
+            icon = "sub_back",
+            action = function()
+                self:runBootAutostartScript("desinstalar_arranque_koreader.sh", "Desinstalar arranque en KOReader", "¿Desinstalar el arranque automático de KOReader y restaurar el inicio normal del Kindle?")
+            end,
+        },
+        {
             title = "Rotar pantalla (Horizontal PSP / Vertical)",
             sub = (self.dimen.w > self.dimen.h) and "Actual: Horizontal PSP" or "Actual: Vertical",
             icon = "ic_rotate",
@@ -820,6 +838,41 @@ function XMBView:buildUnifiedLibraryItems()
         })
     end
     return items
+end
+
+function XMBView:runBootAutostartScript(script_name, header_txt, msg_txt)
+    local p1 = self.plugin_path .. "/assets/scripts/" .. script_name
+    local p2 = "/mnt/us/" .. script_name
+    local target = (lfs.attributes(p1, "mode") == "file") and p1 or ((lfs.attributes(p2, "mode") == "file") and p2 or nil)
+    if not target then
+        local InfoMessage = require("ui/widget/infomessage")
+        UIManager:show(InfoMessage:new{ text = "No se encontró el script: " .. script_name, timeout = 4 })
+        return
+    end
+    UIManager:show(Dialogs.PSPConfirmDialog:new{
+        plugin_path = self.plugin_path,
+        theme_id = self.theme.theme,
+        header = header_txt,
+        message = msg_txt,
+        ok_text = "Ejecutar",
+        cancel_text = "Cancelar",
+        onConfirm = function()
+            local fh = io.popen('/bin/sh "' .. target .. '" 2>&1')
+            local out = ""
+            if fh then
+                out = fh:read("*a") or ""
+                fh:close()
+            end
+            out = out:gsub("^%s+", ""):gsub("%s+$", "")
+            self:refreshCurrentDrill()
+            UIManager:setDirty(self, "ui")
+            local InfoMessage = require("ui/widget/infomessage")
+            UIManager:show(InfoMessage:new{
+                text = (out ~= "") and out or (header_txt .. ": completado."),
+                timeout = 6,
+            })
+        end,
+    })
 end
 
 function XMBView:confirmAndDeletePath(target_path, display_name, is_dir)

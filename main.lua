@@ -1,8 +1,11 @@
+local ConfirmBox = require("ui/widget/confirmbox")
 local Device = require("device")
 local Dispatcher = require("dispatcher")
+local InfoMessage = require("ui/widget/infomessage")
 local ReaderUI = require("apps/reader/readerui")
 local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
+local lfs = require("libs/libkoreader-lfs")
 local _ = require("gettext")
 
 local EXMBTheme = require("exmb_theme")
@@ -91,6 +94,42 @@ end
 function EXMB:onCheckEXMBUpdate()
     EXMBUpdater.startUpdateCheck(self.path, EXMBTheme.getSavedTheme())
     return true
+end
+
+function EXMB:isBootAutostartInstalled()
+    return lfs.attributes("/etc/upstart/koreader-autostart.conf", "mode") == "file"
+        and lfs.attributes("/mnt/us/ENABLE_KOREADER_BOOT", "mode") == "file"
+end
+
+function EXMB:runBootScript(script_name, confirm_msg, done_title)
+    local p1 = self.path .. "/assets/scripts/" .. script_name
+    local p2 = "/mnt/us/" .. script_name
+    local target = (lfs.attributes(p1, "mode") == "file") and p1 or ((lfs.attributes(p2, "mode") == "file") and p2 or nil)
+    if not target then
+        UIManager:show(InfoMessage:new{
+            text = "No se encontró el script:\n" .. script_name,
+        })
+        return
+    end
+    UIManager:show(ConfirmBox:new{
+        text = confirm_msg,
+        ok_text = _("Ejecutar"),
+        cancel_text = _("Cancelar"),
+        ok_callback = function()
+            local fh = io.popen('/bin/sh "' .. target .. '" 2>&1')
+            local out = ""
+            if fh then
+                out = fh:read("*a") or ""
+                fh:close()
+            end
+            out = out:gsub("^%s+", ""):gsub("%s+$", "")
+            if out == "" then out = done_title end
+            UIManager:show(InfoMessage:new{
+                text = out,
+                timeout = 6,
+            })
+        end,
+    })
 end
 
 function EXMB:addToMainMenu(menu_items)
@@ -196,6 +235,36 @@ function EXMB:addToMainMenu(menu_items)
             local nxt = not G_reader_settings:isTrue(EXMB_AUTOSTART_KEY)
             G_reader_settings:saveSetting(EXMB_AUTOSTART_KEY, nxt)
         end,
+    })
+
+    table.insert(sub, {
+        text_func = function()
+            return self:isBootAutostartInstalled()
+                and _("Arranque Kindle en KOReader (Activado)")
+                or _("Arranque Kindle en KOReader (Desactivado)")
+        end,
+        sub_item_table = {
+            {
+                text = _("Instalar arranque automático en KOReader"),
+                callback = function()
+                    self:runBootScript(
+                        "instalar_arranque_koreader.sh",
+                        _("¿Instalar el arranque automático para que el Kindle encienda directamente en KOReader?"),
+                        _("Arranque automático instalado.")
+                    )
+                end,
+            },
+            {
+                text = _("Desinstalar arranque automático en KOReader"),
+                callback = function()
+                    self:runBootScript(
+                        "desinstalar_arranque_koreader.sh",
+                        _("¿Desinstalar el arranque automático de KOReader y restaurar el inicio normal del Kindle?"),
+                        _("Arranque automático desinstalado.")
+                    )
+                end,
+            },
+        },
     })
 
     menu_items.kspos_menu = {
