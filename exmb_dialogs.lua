@@ -17,6 +17,51 @@ local EXMBTheme = require("exmb_theme")
 
 local Dialogs = {}
 
+-- Base común: pantalla completa, toque/deslizar, tecla Atrás y giro de pantalla
+local PSPDialog = InputContainer:extend{
+    plugin_path = nil,
+    theme_id = nil,
+    covers_fullscreen = true,
+}
+
+function PSPDialog:initDialog()
+    self.theme = EXMBTheme:new(self.plugin_path, self.theme_id)
+    self:updateDimen()
+    if Device:hasKeys() then
+        self.key_events = { Close = { { Device.input.group.Back } } }
+    end
+end
+
+function PSPDialog:updateDimen()
+    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
+    self.ges_events = {
+        Tap   = { GestureRange:new{ ges = "tap",   range = self.dimen } },
+        Swipe = { GestureRange:new{ ges = "swipe", range = self.dimen } },
+    }
+end
+
+function PSPDialog:onClose()
+    UIManager:close(self)
+    return true
+end
+
+function PSPDialog:onScreenResize()
+    self:updateDimen()
+    UIManager:setDirty(self, "full")
+    return true
+end
+
+function PSPDialog:onSwipe(arg, ges)
+    if ges.direction == "east" then
+        return self:onClose()
+    end
+    return false
+end
+
+function PSPDialog:onCloseWidget()
+    if self.theme then self.theme:free() end
+end
+
 ------------------------------------------------------------------------
 -- Helper: ajuste de líneas simple para sinopsis / mensajes largos
 ------------------------------------------------------------------------
@@ -60,28 +105,18 @@ end
 ------------------------------------------------------------------------
 -- 1. PSPBookInfoView (Ref Sony 04 Saved Data + 12 · Pantallas #03 / #25)
 ------------------------------------------------------------------------
-local PSPBookInfoView = InputContainer:extend{
-    plugin_path = nil,
+local PSPBookInfoView = PSPDialog:extend{
     filepath = nil,
     title = nil,
-    theme_id = nil,
     onRead = nil,
     onOptions = nil,
     onDelete = nil,
-    covers_fullscreen = true,
 }
 
 function PSPBookInfoView:init()
-    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
-    self.theme = EXMBTheme:new(self.plugin_path, self.theme_id)
-    self.cover_widget = nil
+    self:initDialog()
     self.hit_btns = {}
-
     self:loadMetadataAndCover()
-    self.ges_events = {
-        Tap   = { GestureRange:new{ ges = "tap",   range = self.dimen } },
-        Swipe = { GestureRange:new{ ges = "swipe", range = self.dimen } },
-    }
 end
 
 function PSPBookInfoView:loadMetadataAndCover()
@@ -127,7 +162,13 @@ function PSPBookInfoView:loadMetadataAndCover()
 
         -- Extraer portada real del documento de forma segura (sin caché LRU)
         local ok_open, doc = pcall(DocumentRegistry.openDocument, DocumentRegistry, fp)
-        if ok_open and doc then
+        local loaded = ok_open and doc and true or false
+        if loaded and doc.loadDocument then
+            -- crengine no da autor, sinopsis ni portada sin cargar antes los metadatos
+            local ok_l, res = pcall(doc.loadDocument, doc, false)
+            loaded = ok_l and res
+        end
+        if loaded then
             if self.meta.authors == "" or self.meta.description == "" then
                 local ok_p, props = pcall(doc.getProps, doc)
                 if ok_p and type(props) == "table" then
@@ -145,14 +186,17 @@ function PSPBookInfoView:loadMetadataAndCover()
                     self.cover_widget = ImageWidget:new{
                         image = cover_bb,
                         image_disposable = true,
-                        file_do_cache = false,
                         width = max_cw,
                         height = max_ch,
                         scale_factor = 0,
+                        is_icon = true,
                     }
                 end
             end
+        end
+        if ok_open and doc then
             pcall(doc.close, doc)
+            EXMBTheme.dropRenderedPages()
         end
     end
 end
@@ -162,17 +206,7 @@ function PSPBookInfoView:onCloseWidget()
         pcall(self.cover_widget.free, self.cover_widget)
         self.cover_widget = nil
     end
-    if self.theme then
-        self.theme:free()
-    end
-end
-
-function PSPBookInfoView:onScreenResize()
-    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
-    self.ges_events.Tap[1].range = self.dimen
-    self.ges_events.Swipe[1].range = self.dimen
-    UIManager:setDirty(self, "full")
-    return true
+    PSPDialog.onCloseWidget(self)
 end
 
 function PSPBookInfoView:paintTo(bb, x, y)
@@ -186,29 +220,28 @@ function PSPBookInfoView:paintTo(bb, x, y)
     local top_h = self.theme:paintTopStrip(bb, x, y, w, "Información del libro", nil)
 
     local pad = s(26)
-    local max_cw = s(is_l and 154 or 176)
-    local max_ch = s(is_l and 224 or 260)
     local cx = x + pad
     local cy = y + top_h + s(28)
+    local box_w, box_h = s(176), s(260)
 
-    -- Adaptar sombra y borde blanco EXACTAMENTE al tamaño real renderizado de la portada!
-    local real_w, real_h = max_cw, math.floor(max_cw * 1.44)
+    -- Portada pegada arriba a la izquierda, con sombra y borde ceñidos a su tamaño real
+    local ok, bx, by, real_w, real_h
     if self.cover_widget then
-        local ok_sz, sz = pcall(self.cover_widget.getSize, self.cover_widget)
-        if ok_sz and sz and sz.w > 0 and sz.h > 0 then
-            real_w, real_h = sz.w, sz.h
+        pcall(self.cover_widget.getSize, self.cover_widget)
+        local ok_sz, cw, ch = pcall(function()
+            return self.cover_widget:getCurrentWidth(), self.cover_widget:getCurrentHeight()
+        end)
+        if ok_sz and cw then
+            ok, bx, by, real_w, real_h = self.theme:paintCoverImage(bb, cx + cw / 2, cy + ch / 2, self.cover_widget)
         end
     end
-
-    self.theme:paintCoverShadow(bb, cx, cy, real_w, real_h)
-    if self.cover_widget then
-        pcall(self.cover_widget.paintTo, self.cover_widget, bb, cx, cy)
-    else
-        bb:paintRect(cx, cy, real_w, real_h, self.theme:isPaper() and Blitbuffer.COLOR_GRAY_D or Blitbuffer.COLOR_GRAY_3)
-        self.theme:paintIcon(bb, cx + math.floor(real_w / 2), cy + math.floor(real_h / 2), s(64), "sub_book", true)
+    if not ok then
+        bx, by, real_w, real_h = cx, cy, box_w, math.min(box_h, math.floor(box_w * 1.44))
+        self.theme:paintCoverShadow(bb, bx, by, real_w, real_h)
+        bb:paintRect(bx, by, real_w, real_h, self.theme:isPaper() and Blitbuffer.COLOR_GRAY_D or Blitbuffer.COLOR_GRAY_3)
+        self.theme:paintIcon(bb, bx + math.floor(real_w / 2), by + math.floor(real_h / 2), s(64), "sub_book", true)
     end
-    -- Borde blanco ceñido exactamente a las dimensiones reales (real_w × real_h) de la portada
-    bb:paintBorder(cx, cy, real_w, real_h, math.max(2, s(2)), c.fg, 0)
+    bb:paintBorder(bx, by, real_w, real_h, math.max(2, s(2)), c.fg, 0)
 
     -- Metadatos a la derecha sobre la onda (sin cajas pesadas!)
     local rx = cx + real_w + s(24)
@@ -287,6 +320,7 @@ function PSPBookInfoView:paintTo(bb, x, y)
         end
         table.insert(self.hit_btns, { x1 = bx, y1 = legend_y - s(10), x2 = bx + col_w, y2 = y + h, cb = act.cb })
     end
+    self.theme:applyContrast(bb)
 end
 
 function PSPBookInfoView:onTap(arg, ges)
@@ -300,36 +334,19 @@ function PSPBookInfoView:onTap(arg, ges)
     return true
 end
 
-function PSPBookInfoView:onSwipe(arg, ges)
-    if ges.direction == "east" then
-        UIManager:close(self)
-        return true
-    end
-    return false
-end
-
 Dialogs.PSPBookInfoView = PSPBookInfoView
 
 ------------------------------------------------------------------------
 -- 2. PSPFrontlightView (Ref Sony 11 & 13 · Pantalla #20 Brillo y Calidez)
 ------------------------------------------------------------------------
-local PSPFrontlightView = InputContainer:extend{
-    plugin_path = nil,
-    theme_id = nil,
+local PSPFrontlightView = PSPDialog:extend{
     onDone = nil,
-    covers_fullscreen = true,
 }
 
 function PSPFrontlightView:init()
-    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
-    self.theme = EXMBTheme:new(self.plugin_path, self.theme_id)
+    self:initDialog()
     self.powerd = Device:hasFrontlight() and Device:getPowerDevice() or nil
     self.hits = {}
-
-    self.ges_events = {
-        Tap   = { GestureRange:new{ ges = "tap",   range = self.dimen } },
-        Swipe = { GestureRange:new{ ges = "swipe", range = self.dimen } },
-    }
 end
 
 function PSPFrontlightView:readState()
@@ -371,16 +388,8 @@ function PSPFrontlightView:setWarmth(val)
 end
 
 function PSPFrontlightView:onCloseWidget()
-    if self.theme then self.theme:free() end
+    PSPDialog.onCloseWidget(self)
     if self.onDone then self.onDone() end
-end
-
-function PSPFrontlightView:onScreenResize()
-    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
-    self.ges_events.Tap[1].range = self.dimen
-    self.ges_events.Swipe[1].range = self.dimen
-    UIManager:setDirty(self, "full")
-    return true
 end
 
 function PSPFrontlightView:paintTo(bb, x, y)
@@ -587,43 +596,23 @@ function PSPFrontlightView:onTap(arg, ges)
     return true
 end
 
-function PSPFrontlightView:onSwipe(arg, ges)
-    if ges.direction == "east" then
-        UIManager:close(self)
-        return true
-    end
-    return false
-end
-
 Dialogs.PSPFrontlightView = PSPFrontlightView
 
 ------------------------------------------------------------------------
 -- 3. PSPConfirmDialog (Ref Sony 12 System Update · Pantalla #16)
 ------------------------------------------------------------------------
-local PSPConfirmDialog = InputContainer:extend{
-    plugin_path = nil,
-    theme_id = nil,
+local PSPConfirmDialog = PSPDialog:extend{
     header = "Confirmación",
     message = "¿Deseas continuar?",
     ok_text = "Sí",
     cancel_text = "No, cancelar",
     onConfirm = nil,
     onCancel = nil,
-    covers_fullscreen = true,
 }
 
 function PSPConfirmDialog:init()
-    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
-    self.theme = EXMBTheme:new(self.plugin_path, self.theme_id)
+    self:initDialog()
     self.hits = {}
-    self.ges_events = {
-        Tap   = { GestureRange:new{ ges = "tap",   range = self.dimen } },
-        Swipe = { GestureRange:new{ ges = "swipe", range = self.dimen } },
-    }
-end
-
-function PSPConfirmDialog:onCloseWidget()
-    if self.theme then self.theme:free() end
 end
 
 function PSPConfirmDialog:paintTo(bb, x, y)
@@ -668,7 +657,12 @@ function PSPConfirmDialog:paintTo(bb, x, y)
         end,
     })
 
+    -- Leyenda táctil. ○ / Atrás / deslizar solo descartan: onCancel es la segunda opción
+    -- (en "Salir" lleva a KOReader nativo) y solo se ejecuta tocándola.
     self.theme:paintBottomLegend(bb, x, y, w, h, "✕ Aceptar     ○ Cancelar")
+    local mid = x + math.floor(w / 2)
+    table.insert(self.hits, { x1 = x, y1 = y + h - s(56), x2 = mid, y2 = y + h, cb = self.hits[1].cb })
+    table.insert(self.hits, { x1 = mid, y1 = y + h - s(56), x2 = x + w, y2 = y + h, cb = function() self:onClose() end })
     self.theme:applyContrast(bb)
 end
 
@@ -683,92 +677,17 @@ function PSPConfirmDialog:onTap(arg, ges)
     return true
 end
 
-function PSPConfirmDialog:onSwipe(arg, ges)
-    if ges.direction == "east" then
-        UIManager:close(self)
-        if self.onCancel then self.onCancel() end
-        return true
-    end
-    return false
-end
-
 Dialogs.PSPConfirmDialog = PSPConfirmDialog
 
 ------------------------------------------------------------------------
--- 4. PSPUSBView (Ref Sony 12 · Pantalla #32 KindleMTP con icono Bézier USB)
+-- 4. PSPWallpaperPickerView (Selector de fondo de pantalla y tema PSP)
 ------------------------------------------------------------------------
-local PSPUSBView = InputContainer:extend{
-    plugin_path = nil,
-    theme_id = nil,
-    status_text = "Modo USB conectado",
-    sub_text = "Copia libros o mangas desde tu ordenador y pulsa abajo al terminar.",
-    onStop = nil,
-    covers_fullscreen = true,
-}
-
-function PSPUSBView:init()
-    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
-    self.theme = EXMBTheme:new(self.plugin_path, self.theme_id)
-    self.ges_events = {
-        Tap = { GestureRange:new{ ges = "tap", range = self.dimen } },
-    }
-end
-
-function PSPUSBView:onCloseWidget()
-    if self.theme then self.theme:free() end
-end
-
-function PSPUSBView:paintTo(bb, x, y)
-    local w, h = self.dimen.w, self.dimen.h
-    local s = function(px) return Screen:scaleBySize(px) end
-    local c = self.theme:getColors()
-    local f = self.theme:getFonts(w, h)
-
-    self.theme:paintWave(bb, x, y, w, h)
-    self.theme:paintTopStrip(bb, x, y, w, "Conexión USB (MTP)", nil)
-
-    local cx = x + math.floor(w / 2)
-    local cy = y + math.floor(h * 0.34)
-    local ic_sz = s(136)
-    self.theme:paintIcon(bb, cx, cy, ic_sz, "cat_usb", true)
-
-    local tw = RenderText:sizeUtf8Text(0, w, f.hero, self.status_text, true).x
-    local ty = y + math.floor(h * 0.54)
-    self.theme:paintText(bb, x + math.floor((w - tw) / 2), ty, f.hero, self.status_text, c.fg, w - s(64), c.shadow)
-    bb:paintRect(x + s(72), ty + s(14), w - s(144), math.max(2, s(2)), c.line)
-
-    local lines = wrapLines(self.sub_text, f.sub, w - s(96), 3)
-    for i, ln in ipairs(lines) do
-        local lw = RenderText:sizeUtf8Text(0, w, f.sub, ln, true).x
-        self.theme:paintText(bb, x + math.floor((w - lw) / 2), ty + s(46) + (i - 1) * s(24), f.sub, ln, c.sub, w - s(64), c.shadow)
-    end
-
-    self.theme:paintBottomLegend(bb, x, y, w, h, "○ Detener / Volver")
-end
-
-function PSPUSBView:onTap(arg, ges)
-    if ges.pos.y >= self.dimen.h - Screen:scaleBySize(96) then
-        UIManager:close(self)
-        if self.onStop then self.onStop() end
-    end
-    return true
-end
-
-Dialogs.PSPUSBView = PSPUSBView
-
-------------------------------------------------------------------------
--- 5. PSPWallpaperPickerView (Selector de fondo de pantalla y tema PSP)
-------------------------------------------------------------------------
-local PSPWallpaperPickerView = InputContainer:extend{
-    plugin_path = nil,
-    theme_id = nil,
+local PSPWallpaperPickerView = PSPDialog:extend{
     onApplied = nil,
-    covers_fullscreen = true,
 }
 
 function PSPWallpaperPickerView:init()
-    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
-    self.theme = EXMBTheme:new(self.plugin_path, self.theme_id)
+    self:initDialog()
     self.entries = self:buildEntries()
     self.focus_idx = 1
     self.scroll_offset = 0
@@ -784,11 +703,6 @@ function PSPWallpaperPickerView:init()
             break
         end
     end
-
-    self.ges_events = {
-        Tap   = { GestureRange:new{ ges = "tap",   range = self.dimen } },
-        Swipe = { GestureRange:new{ ges = "swipe", range = self.dimen } },
-    }
 end
 
 function PSPWallpaperPickerView:buildEntries()
@@ -912,16 +826,11 @@ function PSPWallpaperPickerView:applyEntry(entry)
         self.theme:setTheme(entry.theme_preset)
     elseif entry.custom_path and entry.custom_path ~= "" then
         EXMBTheme.setCustomWallpaper(entry.custom_path)
-        self.theme:clearCache()
     end
     if self.onApplied then
         self.onApplied(self.theme.theme)
     end
     UIManager:setDirty(self, "full")
-end
-
-function PSPWallpaperPickerView:onCloseWidget()
-    if self.theme then self.theme:free() end
 end
 
 function PSPWallpaperPickerView:paintTo(bb, x, y)
@@ -1007,8 +916,7 @@ end
 
 function PSPWallpaperPickerView:onSwipe(arg, ges)
     if ges.direction == "east" then
-        UIManager:close(self)
-        return true
+        return self:onClose()
     elseif ges.direction == "north" and self.focus_idx < #self.entries then
         self.focus_idx = self.focus_idx + 1
         UIManager:setDirty(self, "ui")

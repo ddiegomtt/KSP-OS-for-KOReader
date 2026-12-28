@@ -7,6 +7,7 @@ local InputContainer = require("ui/widget/container/inputcontainer")
 local RenderText = require("ui/rendertext")
 local Screen = Device.screen
 local UIManager = require("ui/uimanager")
+local Widget = require("ui/widget/widget")
 local util = require("util")
 
 local EXMBTheme = require("exmb_theme")
@@ -151,7 +152,7 @@ local PSPConfigDialog = InputContainer:extend{
 function PSPConfigDialog:init()
     self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
     self.dialog_frame = { dimen = self.dimen }
-    self.theme = EXMBTheme:new(self.plugin_path)
+    self.theme = self.theme or EXMBTheme:new(self.plugin_path) -- ReaderConfig repite init() al cambiar de tamaño
     self.panel_index = self.panel_index or 1
     self.row_scroll = 0
     self.hits = {}
@@ -160,6 +161,19 @@ function PSPConfigDialog:init()
         Tap   = { GestureRange:new{ ges = "tap",   range = self.dimen } },
         Swipe = { GestureRange:new{ ges = "swipe", range = self.dimen } },
     }
+    if Device:hasKeys() then
+        self.key_events = { Close = { { Device.input.group.Back } } }
+    end
+end
+
+function PSPConfigDialog:onClose()
+    UIManager:close(self)
+    return true
+end
+
+-- KOReader abre los dos menús del lector a la vez: el superior manda en la franja de título
+function PSPConfigDialog:getTopMenu()
+    return self.ui and self.ui.menu and self.ui.menu.menu_container
 end
 
 function PSPConfigDialog:refreshMenuRegion(flash)
@@ -216,16 +230,22 @@ end
 
 function PSPConfigDialog:findSelectedPos(opt, choices_len)
     local cur = self:getOptionCurrentValue(opt)
+    if cur == nil then return 0 end -- botones de acción (reducir/aumentar): no hay nada seleccionado
     local vals = opt.values or opt.args
+    local best, best_diff = 1, math.huge
     if type(vals) == "table" then
         for i, v in ipairs(vals) do
             if v == cur then return i end
-            if type(v) == "number" and type(cur) == "number" and math.abs(v - cur) < 0.001 then
-                return i
+            if type(v) == "number" and type(cur) == "number" then
+                -- Valor ajustado fuera de la lista: el más cercano, como el panel nativo
+                local diff = math.abs(v - cur)
+                if diff < best_diff then best, best_diff = i, diff end
+            elseif type(v) == "table" and type(cur) == "table" and util.tableEquals(v, cur) then
+                return i -- p. ej. márgenes {izquierdo, derecho}
             end
         end
     end
-    return 1
+    return best
 end
 
 function PSPConfigDialog:applyOptionChoice(opt, pos)
@@ -253,16 +273,16 @@ function PSPConfigDialog:getVisibleRows()
     local rows = {}
     for _, opt in ipairs(panel.options) do
         if type(opt) == "table" then
-            local show = true
+            local show = opt.show ~= false
             if type(opt.show_func) == "function" then
-                local ok_s, res = pcall(opt.show_func, self.configurable)
-                if ok_s and res == false then show = false end
+                local ok_s, res = pcall(opt.show_func, self.configurable, self.document)
+                show = not ok_s or res and true or false
             end
-            if show and (opt.name_text or opt.name) then
+            if show and (opt.name_text or opt.name_text_func or opt.name) then
                 local enabled = true
                 if type(opt.enabled_func) == "function" then
-                    local ok_e, res = pcall(opt.enabled_func, self.configurable)
-                    if ok_e and res == false then enabled = false end
+                    local ok_e, res = pcall(opt.enabled_func, self.configurable, self.document)
+                    if ok_e and not res then enabled = false end
                 end
                 local labels = opt.toggle or opt.labels
                 local vals = opt.values or opt.args
@@ -275,6 +295,12 @@ function PSPConfigDialog:getVisibleRows()
     return rows
 end
 
+-- Los márgenes izq/dcha son tablas {15, 15}
+local function choiceText(v)
+    if type(v) == "table" then return table.concat(v, " / ") end
+    return tostring(v or "")
+end
+
 function PSPConfigDialog:paintTo(bb, x, y)
     local w, h = self.dimen.w, self.dimen.h
     local s = function(px) return Screen:scaleBySize(px) end
@@ -285,15 +311,19 @@ function PSPConfigDialog:paintTo(bb, x, y)
 
     -- 1. Franja superior translúcida prerenderizada
     local right_hdr = string.format("(%d/%d)   %s", cur_p, tot_p, os.date("%H:%M"))
-    local top_h = self.theme:paintTopStrip(bb, x, y, w, title, right_hdr)
-    self.top_h = top_h
+    if self:getTopMenu() then
+        self.top_h = 0
+    else
+        self.top_h = self.theme:paintTopStrip(bb, x, y, w, title, right_hdr)
+    end
 
     -- 2. Scrim inferior translúcido prerenderizado (mantiene el libro/manga legible arriba!)
     local rows = self:getVisibleRows()
     local max_vis = math.min(5, math.max(3, #rows))
     local row_h = s(44)
-    local scrim_h = s(138) + max_vis * row_h + s(34)
-    scrim_h = math.min(math.floor(h * 0.56), math.max(s(240), scrim_h))
+    -- s(128) hasta la primera fila + s(46) de barra de progreso; con menos se perdía siempre la última fila
+    local scrim_h = s(128) + max_vis * row_h + s(48)
+    scrim_h = math.min(math.floor(h * (self:getTopMenu() and 0.50 or 0.60)), math.max(s(240), scrim_h))
     local scrim_y = y + h - scrim_h
     self.scrim_y = scrim_y
     self.theme:paintBottomScrim(bb, x, scrim_y, w, scrim_h)
@@ -364,7 +394,8 @@ function PSPConfigDialog:paintTo(bb, x, y)
 
         local ry = list_y + (vis - 1) * row_h + s(18)
         local opt = item.opt
-        local row_lbl = tostring(opt.name_text or opt.name or "")
+        local row_lbl = tostring((opt.name_text_func and opt.name_text_func(self.configurable, self.document))
+            or opt.name_text or (opt.name == "font_size" and "Cuerpo de letra") or opt.name or "")
         self.theme:paintText(bb, x + pad_x, ry, f.sub, row_lbl, item.enabled and c.sub or c.dim, label_col_w, c.shadow)
 
         local choices = item.labels or item.vals or {}
@@ -375,13 +406,14 @@ function PSPConfigDialog:paintTo(bb, x, y)
             -- Controles horizontales limpios estilo PSP (sin cajas, subrayado blanco en el activo!)
             local step_w = math.floor(val_area_w / nch)
             for ci = 1, nch do
-                local ch_txt = tostring(choices[ci])
+                local ch_txt = choiceText(choices[ci])
                 local is_sel = (ci == sel)
+                local ch_face = is_sel and f.cat or f.sub
                 local bx = val_x0 + (ci - 1) * step_w
-                local cw = RenderText:sizeUtf8Text(0, step_w, f.sub, ch_txt, true).x
+                local cw = RenderText:sizeUtf8Text(0, step_w, ch_face, ch_txt, true).x
                 local lx = bx + math.max(0, math.floor((step_w - cw) / 2))
                 local col = (not item.enabled) and c.dim or (is_sel and c.fg or c.dim)
-                self.theme:paintText(bb, lx, ry, is_sel and f.cat or f.sub, ch_txt, col, step_w - s(4), c.shadow)
+                self.theme:paintText(bb, lx, ry, ch_face, ch_txt, col, step_w - s(4), c.shadow)
                 if is_sel and item.enabled then
                     bb:paintRect(lx, ry + s(6), math.min(cw, step_w - s(4)), math.max(2, s(2)), c.line)
                 end
@@ -394,7 +426,7 @@ function PSPConfigDialog:paintTo(bb, x, y)
             end
         elseif nch > 0 then
             -- Selector numérico / multipaso limpio: ◄   valor   ►
-            local cur_lbl = tostring(choices[sel] or self:getOptionCurrentValue(opt) or "")
+            local cur_lbl = choiceText(choices[sel] or self:getOptionCurrentValue(opt))
             local left_str = "◄"
             local right_str = "►"
             local lw_c = RenderText:sizeUtf8Text(0, val_area_w, f.cat, cur_lbl, true).x
@@ -425,6 +457,11 @@ function PSPConfigDialog:paintTo(bb, x, y)
         end
     end
 
+    self.can_scroll_down = self.row_scroll + vis_count < #rows
+    if self.can_scroll_down then
+        self.theme:paintScrollDownTriangle(bb, x + math.floor(w / 2), y + h - s(42))
+    end
+
     -- 5. Barra fina de progreso del libro/manga abajo (igual que captura 06 PSP!)
     local pstr = string.format("%d%%  ·  %d / %d", math.floor(ratio * 100 + 0.5), cur_p, tot_p)
     local pw_txt = RenderText:sizeUtf8Text(0, w, f.small, pstr, true).x
@@ -451,8 +488,14 @@ end
 function PSPConfigDialog:onSwipe(arg, ges)
     local dir = ges.direction
     if dir == "south" then
-        UIManager:close(self)
-        return true
+        if self.row_scroll > 0 then
+            self.row_scroll = self.row_scroll - 1
+            self:refreshMenuRegion(true)
+            return true
+        end
+        local top = self:getTopMenu()
+        if top then UIManager:close(top) end
+        return self:onClose()
     elseif dir == "west" then
         local total = self.config_options and #self.config_options or 1
         if self.panel_index < total then
@@ -465,8 +508,7 @@ function PSPConfigDialog:onSwipe(arg, ges)
         end
         return true
     elseif dir == "north" then
-        local rows = self:getVisibleRows()
-        if self.row_scroll + 1 < #rows then
+        if self.can_scroll_down then
             self.row_scroll = self.row_scroll + 1
             self:refreshMenuRegion(true)
         end
@@ -563,7 +605,8 @@ function PSPReaderTopMenu:init()
     local cur_vt = self.visible_tabs[self.tab_index]
     self.last_orig_index = (cur_vt and cur_vt.orig_idx) or 1
     -- Compatibilidad nativa con ReaderMenu:onCloseReaderMenu() que lee self.menu_container[1].last_index
-    self[1] = { last_index = self.last_orig_index }
+    -- (tiene que ser un Widget de verdad: InputContainer le propaga todos los eventos)
+    self[1] = Widget:new{ last_index = self.last_orig_index }
 
     self.drill_stack = {}
     self.page_offset = 0
@@ -574,11 +617,31 @@ function PSPReaderTopMenu:init()
         Tap   = { GestureRange:new{ ges = "tap",   range = self.dimen } },
         Swipe = { GestureRange:new{ ges = "swipe", range = self.dimen } },
     }
+    if Device:hasKeys() then
+        self.key_events = { Close = { { Device.input.group.Back } } }
+    end
 end
 
 function PSPReaderTopMenu:onCloseWidget()
     if self.theme then self.theme:free() end
     if self.onCloseMenu then pcall(self.onCloseMenu, self.last_orig_index) end
+    UIManager:setDirty("all", "flashui")
+end
+
+function PSPReaderTopMenu:getConfigDialog()
+    return self.ui and self.ui.config and self.ui.config.config_dialog
+end
+
+-- Igual que el menú nativo: al usar el menú superior se retira el panel inferior
+function PSPReaderTopMenu:closeConfigDialog()
+    local cfg = self:getConfigDialog()
+    if cfg then UIManager:close(cfg) end
+end
+
+function PSPReaderTopMenu:onClose()
+    UIManager:close(self)
+    self:closeConfigDialog()
+    return true
 end
 
 function PSPReaderTopMenu:makeProxy()
@@ -606,6 +669,7 @@ end
 function PSPReaderTopMenu:activateTab(vis_idx)
     local vt = self.visible_tabs and self.visible_tabs[vis_idx]
     if not vt then return end
+    self:closeConfigDialog()
     local tab = vt.tab
     if vt.is_action then
         UIManager:close(self)
@@ -619,7 +683,7 @@ function PSPReaderTopMenu:activateTab(vis_idx)
     self.tab_index = vis_idx
     if tab.remember ~= false then
         self.last_orig_index = vt.orig_idx
-        self[1] = { last_index = self.last_orig_index }
+        self[1].last_index = self.last_orig_index
     end
     self.drill_stack = {}
     self.page_offset = 0
@@ -698,6 +762,7 @@ end
 
 function PSPReaderTopMenu:activateEntry(item)
     if not item or not item.enabled then return end
+    self:closeConfigDialog()
     if item.is_back then
         table.remove(self.drill_stack)
         self.page_offset = 0
@@ -721,12 +786,23 @@ function PSPReaderTopMenu:activateEntry(item)
         self.page_offset = 0
         self.focus_idx = 1
         self:refreshTopMenuRegion(true)
-    elseif type(e.callback) == "function" then
-        local keep = e.keep_menu_open
+        return
+    end
+
+    if e.tap_input or e.tap_input_func then
+        UIManager:close(self)
+        self:onInput(e.tap_input or e.tap_input_func())
+        return
+    end
+    local callback = e.callback or (e.callback_func and e.callback_func())
+    if type(callback) == "function" then
+        -- Como TouchMenu: las casillas dejan el menú abierto para ver el cambio
+        local is_check = e.checked_func ~= nil or e.checked ~= nil
+        local keep = e.keep_menu_open or (is_check and not e.check_callback_closes_menu)
         if not keep then
             UIManager:close(self)
         end
-        pcall(e.callback, self:makeProxy())
+        pcall(callback, self:makeProxy())
         if keep then
             self:refreshTopMenuRegion(true)
         end
@@ -754,6 +830,10 @@ function PSPReaderTopMenu:paintTo(bb, x, y)
 
     -- 2. Panel superior oscuro translúcido PSP (Ref captura 06/07 · Pantalla #05)
     local panel_h = math.min(math.floor(h * 0.56), s(430))
+    local cfg = self:getConfigDialog()
+    if cfg and cfg.scrim_y then
+        panel_h = math.min(panel_h, cfg.scrim_y - top_h - s(4)) -- sin pisar el panel inferior abierto
+    end
     self.panel_bottom = y + top_h + panel_h
     local panel_bg = self.theme:isPaper() and Blitbuffer.COLOR_GRAY_E or Blitbuffer.COLOR_GRAY_1
     bb:paintRect(x, y + top_h, w, panel_h, panel_bg)
@@ -895,8 +975,11 @@ end
 function PSPReaderTopMenu:onTap(arg, ges)
     local tx, ty = ges.pos.x, ges.pos.y
     if ty > (self.panel_bottom or 0) then
-        UIManager:close(self)
-        return true
+        local cfg = self:getConfigDialog()
+        if cfg and ty >= (cfg.scrim_y or 0) then
+            return false -- lo atiende el panel inferior (is_always_active)
+        end
+        return self:onClose()
     end
     for _, h in ipairs(self.hits) do
         if tx >= h.x1 and tx <= h.x2 and ty >= h.y1 and ty <= h.y2 then
@@ -909,9 +992,12 @@ end
 
 function PSPReaderTopMenu:onSwipe(arg, ges)
     local dir = ges.direction
+    local cfg = self:getConfigDialog()
+    if cfg and ges.pos.y >= (cfg.scrim_y or 0) then
+        return false
+    end
     if dir == "north" then
-        UIManager:close(self)
-        return true
+        return self:onClose()
     elseif dir == "west" then
         local tabs = self.visible_tabs or {}
         for nxt = self.tab_index + 1, #tabs do

@@ -76,7 +76,7 @@ function PSPReaderPanel:init()
             label = "Buscar en libro",
             cb = function()
                 UIManager:close(self)
-                if self.ui then self.ui:handleEvent(Event:new("ShowSearch")) end
+                if self.ui then self.ui:handleEvent(Event:new("ShowFulltextSearchInput")) end
             end,
         },
         {
@@ -89,15 +89,13 @@ function PSPReaderPanel:init()
         },
         {
             icon = "ic_tone",
-            label = "Brillo y calidez PSP",
+            label = Device:hasFrontlight() and "Brillo y calidez PSP" or "Contraste del tema",
             cb = function()
                 UIManager:close(self)
-                if Device:hasFrontlight() then
-                    UIManager:show(Dialogs.PSPFrontlightView:new{
-                        plugin_path = self.plugin_path,
-                        theme_id = self.theme.theme,
-                    })
-                end
+                UIManager:show(Dialogs.PSPFrontlightView:new{
+                    plugin_path = self.plugin_path,
+                    theme_id = self.theme.theme,
+                })
             end,
         },
         {
@@ -117,7 +115,7 @@ function PSPReaderPanel:init()
         },
         {
             icon = "sub_back",
-            label = "Inicio e-XMB",
+            label = "Inicio KSP OS",
             cb = function()
                 UIManager:close(self)
                 if self.onOpenHome then self.onOpenHome() end
@@ -161,10 +159,19 @@ function PSPReaderPanel:init()
         Tap   = { GestureRange:new{ ges = "tap",   range = self.dimen } },
         Swipe = { GestureRange:new{ ges = "swipe", range = self.dimen } },
     }
+    if Device:hasKeys() then
+        self.key_events = { Close = { { Device.input.group.Back } } }
+    end
+end
+
+function PSPReaderPanel:onClose()
+    UIManager:close(self)
+    return true
 end
 
 function PSPReaderPanel:onCloseWidget()
     if self.theme then self.theme:free() end
+    UIManager:setDirty("all", "ui")
 end
 
 function PSPReaderPanel:getDocInfo()
@@ -233,7 +240,8 @@ function PSPReaderPanel:paintTo(bb, x, y)
                     act.cb()
                 else
                     self.active_tab = i
-                    UIManager:setDirty(self, "ui")
+                    -- "all": la franja y el scrim son translúcidos, hay que repintar la página debajo
+                    UIManager:setDirty("all", "ui")
                 end
             end,
         })
@@ -319,6 +327,7 @@ local orig_ss_setup = nil
 local orig_ss_expects_portrait = nil
 local orig_reader_menu_show = nil
 local orig_reader_config_show = nil
+local close_hooked = false
 local skin_theme = nil
 local skin_plugin_path = nil
 
@@ -326,6 +335,7 @@ local function getSkinTheme()
     local saved_theme = EXMBTheme.getSavedTheme()
     if not skin_theme then
         skin_theme = EXMBTheme:new(skin_plugin_path, saved_theme)
+        skin_theme:free() -- no cuenta como vista abierta; sus imágenes se sueltan al cerrar el aviso
     else
         skin_theme:setTheme(saved_theme)
     end
@@ -429,6 +439,7 @@ end
 local function canSkinConfirmBox(cb)
     if not cb or not EXMBSkin.isNotificationSkinEnabled() or not skin_plugin_path then return false end
     if cb._added_widgets or cb.other_buttons then return false end
+    if not Device:isTouchDevice() then return false end -- los botones PSP solo son táctiles
     local txt = tostring(cb.text or "")
     if #txt > 480 then return false end
     return true
@@ -437,9 +448,21 @@ end
 local function canSkinButtonDialog(bd)
     if not bd or not EXMBSkin.isNotificationSkinEnabled() or not skin_plugin_path then return false end
     if bd._added_widgets or not bd.title or bd.title == "" then return false end
+    if not Device:isTouchDevice() then return false end
     if type(bd.buttons) ~= "table" or #bd.buttons ~= 1 then return false end
     if type(bd.buttons[1]) ~= "table" or #bd.buttons[1] < 1 or #bd.buttons[1] > 2 then return false end
     return true
+end
+
+-- Los menús PSP del lector solo son táctiles: sin pantalla táctil se dejan los nativos
+local function canSkinReader()
+    return EXMBSkin.isReaderSkinEnabled() and skin_plugin_path and Device:isTouchDevice()
+end
+
+local function stopHighlightIndicator(ui)
+    if ui and ui.highlight and ui.highlight.onStopHighlightIndicator then
+        pcall(ui.highlight.onStopHighlightIndicator, ui.highlight, true)
+    end
 end
 
 local function isUSBMTPDialog(bd)
@@ -488,13 +511,15 @@ function EXMBSkin.isReaderSkinEnabled()
     return v == true
 end
 
-function EXMBSkin.syncKOReaderSleepSetting()
-    if not EXMBSkin.isScreensaverEnabled() then return end
-    local img = EXMBSkin.getSleepScreenFile()
-    if img then
-        G_reader_settings:saveSetting("screensaver_type", "document_cover")
-        G_reader_settings:saveSetting("screensaver_document_cover", img)
-        G_reader_settings:makeFalse("screensaver_show_message")
+-- Las versiones <= 2.0.2 sobrescribían el salvapantallas del usuario con nuestra imagen, que seguía
+-- saliendo al desactivar el reposo KSP OS. El hook de Screensaver.setup basta: se deshace esa huella.
+function EXMBSkin.releaseSleepSettings()
+    local img = G_reader_settings:readSetting("screensaver_document_cover")
+    if type(img) == "string" and img:find("/assets/screensaver/sleep_", 1, true) then
+        G_reader_settings:delSetting("screensaver_document_cover")
+        if G_reader_settings:readSetting("screensaver_type") == "document_cover" then
+            G_reader_settings:delSetting("screensaver_type")
+        end
     end
 end
 
@@ -573,13 +598,28 @@ function EXMBSkin.install(plugin_path)
             local ok = pcall(function()
                 local theme = getSkinTheme()
                 local w = Screen:getWidth()
-                local bar_h = theme:paintTopStrip(bb, 0, 0, w, tostring(self.text or ""), nil)
+                -- Varios avisos a la vez: cada uno en su franja, no todos en y = 0
+                local bar_h = Screen:scaleBySize(46)
+                local by = ((self._shown_idx or 1) - 1) * bar_h
+                theme:paintTopStrip(bb, 0, by, w, tostring(self.text or ""), nil)
                 if self.frame then
-                    self.frame.dimen = Geom:new{ x = 0, y = 0, w = w, h = bar_h + Screen:scaleBySize(12) }
+                    self.frame.dimen = Geom:new{ x = 0, y = by, w = w, h = bar_h + Screen:scaleBySize(12) }
                 end
             end)
             if not ok then
                 return orig_notif_paintTo(self, bb, x, y)
+            end
+        end
+    end
+
+    -- Al cerrar el último aviso sin vistas KSP OS abiertas (p. ej. leyendo) se liberan sus imágenes
+    if not close_hooked then
+        close_hooked = true
+        for _, cls in pairs({ n = Notification, i = InfoMessage, c = ConfirmBox, b = ButtonDialog }) do
+            local orig_close = cls.onCloseWidget
+            cls.onCloseWidget = function(self)
+                if skin_theme then skin_theme:releaseIfIdle() end
+                if orig_close then return orig_close(self) end
             end
         end
     end
@@ -653,6 +693,7 @@ function EXMBSkin.install(plugin_path)
                 self._ksp_skinned = true
                 self._ksp_hits = {}
                 -- Evita que botones internos ocultos intercepten los toques del estilo PSP
+                if self[1] and self[1].free then self[1]:free() end
                 self[1] = nil
                 local w, h = Screen:getWidth(), Screen:getHeight()
                 self.movable = { dimen = Geom:new{ x = 0, y = 0, w = w, h = h } }
@@ -781,6 +822,7 @@ function EXMBSkin.install(plugin_path)
                 self._ksp_skinned = true
                 self._ksp_is_usb = isUSBMTPDialog(self)
                 self._ksp_hits = {}
+                if self[1] and self[1].free then self[1]:free() end
                 self[1] = nil
                 local w, h = Screen:getWidth(), Screen:getHeight()
                 self.movable = { dimen = Geom:new{ x = 0, y = 0, w = w, h = h } }
@@ -799,7 +841,7 @@ function EXMBSkin.install(plugin_path)
         ButtonDialog.setTitle = function(self, title)
             if self._ksp_skinned then
                 self.title = title
-                UIManager:setDirty(self, "ui")
+                UIManager:setDirty(self._ksp_is_usb and self or "all", "ui")
                 return
             end
             return orig_bd_setTitle(self, title)
@@ -930,6 +972,7 @@ function EXMBSkin.install(plugin_path)
                 if img then
                     self.screensaver_type = "random_image"
                     self.image_file = img
+                    if self.image and self.image.free then self.image:free() end
                     self.image = nil
                     self.show_message = false
                     local tone = EXMBTheme.getToneOf(EXMBTheme.getSavedTheme())
@@ -954,12 +997,10 @@ function EXMBSkin.install(plugin_path)
     if ReaderMenu and not orig_reader_menu_show and type(ReaderMenu.onShowMenu) == "function" then
         orig_reader_menu_show = ReaderMenu.onShowMenu
         ReaderMenu.onShowMenu = function(self, tab_index, do_not_show)
-            if do_not_show or not EXMBSkin.isReaderSkinEnabled() or not skin_plugin_path then
+            if do_not_show or not canSkinReader() then
                 return orig_reader_menu_show(self, tab_index, do_not_show)
             end
-            if self.ui and self.ui.keyselection and self.ui.keyselection.stopHighlightIndicator then
-                pcall(self.ui.keyselection.stopHighlightIndicator, self.ui.keyselection, true)
-            end
+            stopHighlightIndicator(self.ui)
             if self.tab_item_table == nil and self.setUpdateItemTable then
                 pcall(self.setUpdateItemTable, self)
             end
@@ -996,9 +1037,10 @@ function EXMBSkin.install(plugin_path)
     if ReaderConfig and not orig_reader_config_show and type(ReaderConfig.onShowConfigMenu) == "function" then
         orig_reader_config_show = ReaderConfig.onShowConfigMenu
         ReaderConfig.onShowConfigMenu = function(self)
-            if not EXMBSkin.isReaderSkinEnabled() or not skin_plugin_path then
+            if not canSkinReader() then
                 return orig_reader_config_show(self)
             end
+            if self.config_dialog then return true end -- ya abierto: no apilar otro
             local captured_options = self.options
             local ok_cfg = pcall(function()
                 self.config_dialog = ReaderUI_PSP.PSPConfigDialog:new{
@@ -1020,9 +1062,7 @@ function EXMBSkin.install(plugin_path)
                         self.options = prev
                     end,
                 }
-                if self.ui and self.ui.keyselection and self.ui.keyselection.stopHighlightIndicator then
-                    pcall(self.ui.keyselection.stopHighlightIndicator, self.ui.keyselection, true)
-                end
+                stopHighlightIndicator(self.ui)
                 if self.ui then
                     self.ui:handleEvent(Event:new("DisableHinting"))
                 end
@@ -1037,13 +1077,6 @@ function EXMBSkin.install(plugin_path)
             end
             return true
         end
-    end
-end
-
-function EXMBSkin.free()
-    if skin_theme then
-        skin_theme:free()
-        skin_theme = nil
     end
 end
 

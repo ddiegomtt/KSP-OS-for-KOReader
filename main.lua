@@ -52,6 +52,7 @@ end
 
 function EXMB:init()
     EXMBSkin.install(self.path)
+    EXMBSkin.releaseSleepSettings()
     self:onDispatcherRegisterActions()
     self.ui.menu:registerToMainMenu(self)
 
@@ -311,7 +312,6 @@ function EXMB:showXMB()
     kspos_shell_active = true
     G_reader_settings:saveSetting("kspos_shell_active", true)
     G_reader_settings:saveSetting("kshos_shell_active", false)
-    EXMBSkin.syncKOReaderSleepSetting()
     EXMBTheme.hideKindleStatusBar()
     local view
     view = XMBView:new{
