@@ -341,6 +341,9 @@ function EXMB:showXMB()
     }
     self.active_view = view
     UIManager:show(view)
+    if G_reader_settings:readSetting(EXMBUpdater.NEWS_KEY) ~= EXMBUpdater.VERSION then
+        EXMBUpdater.showNews(self.path)
+    end
 end
 
 return EXMB

@@ -73,6 +73,19 @@ co = coroutine.create(function()
     local groups = Library.groupSeries(files)
     check(#groups == 2 and groups[1].files[3].title == "Akira 10", "tomos agrupados en orden numérico")
 
+    -- Autores: uno por línea en los metadatos, sin distinguir mayúsculas ni acentos
+    local function indexed(name, authors)
+        local item = Library.newItem("/m/" .. name .. ".epub")
+        Library.storeProps(item.filepath, { getProps = function() return { authors = authors } end })
+        return item
+    end
+    local authors, pending = Library.byAuthor({
+        indexed("Buenos presagios", "Terry Pratchett\nNeil Gaiman"), indexed("Mort", "TERRY PRATCHETT"),
+        indexed("Lazarillo"), Library.newItem("/m/Akira 1.cbz"),
+    })
+    check(#authors == 3 and pending == 0 and authors[1].author == "Neil Gaiman" and #authors[2].files == 2
+        and authors[3].author == "Sin autor" and #authors[3].files == 1, "libros agrupados por autor")
+
     if book then
         -- Portada de fondo en pantalla de grises (Kindle), y girada
         local Blitbuffer = require("ffi/blitbuffer")
@@ -89,6 +102,37 @@ co = coroutine.create(function()
         check(base:find("[1-9]") ~= nil, "fondo del libro en grises")
         check(backdrop(1) == base and backdrop(3) == base, "fondo del libro igual con la pantalla girada")
     end
+
+    local function write(path, text)
+        local fh = io.open(path, "w")
+        fh:write(text)
+        fh:close()
+    end
+    local Storage = package.loaded["exmb_storage"]
+    local dir = require("datastorage"):getFullDataDir() .. "/cache/kspos_smoke"
+    require("util").makePath(dir .. "/Libro.sdr")
+    write(dir .. "/Libro.sdr/metadata.epub.lua", "return {}")
+    write(dir .. "/libro.mobi", "")
+    check(Storage.orphan(dir .. "/Libro.sdr", dir) == nil, "limpieza: el libro existe con otra extensión")
+    os.remove(dir .. "/libro.mobi")
+    local orphan = Storage.orphan(dir .. "/Libro.sdr", dir)
+    check(orphan ~= nil, "limpieza: detecta los datos de un libro borrado")
+    write(dir .. "/Libro.sdr/Libro.azw3f", "")
+    check(not Storage.remove(orphan), "limpieza: no toca las notas propias de Kindle")
+    os.remove(dir .. "/Libro.sdr/Libro.azw3f")
+    check(Storage.remove(orphan) and not require("util").pathExists(dir .. "/Libro.sdr"), "limpieza: borra los datos")
+    os.remove(dir)
+
+    local Metadata = package.loaded["exmb_metadata"]
+    local found = Metadata.parse([[{"data":[{"attributes":{"title":{"en":"Uno"},"altTitles":[{"es":"Un"}],"year":null,
+        "description":{"en":"No","es":"Sí [a](http://b)\n---\nEnlaces"},"tags":[]},"relationships":[
+        {"type":"author","attributes":{"name":"A"}},{"type":"artist","attributes":{"name":"B"}}]},{"attributes":{"title":{}}}]}]])
+    check(#found == 1 and found[1].values.authors == "A\nB" and found[1].values.description == "Sí a", "metadatos: lee la ficha")
+    check(Metadata.parse("<html>") == nil, "metadatos: respuesta no válida")
+    local new = { series = "Serie", authors = "Nuevo" }
+    local function changes(mode) return Metadata.changesFor("/x/Suelto.cbz", { authors = "Original" }, new, { series = "add", authors = mode }) end
+    check(changes("add").authors == nil and changes("add").series == "Serie", "metadatos: por defecto solo rellena lo vacío")
+    check(changes("replace").authors == "Nuevo", "metadatos: cambia lo que se pide")
 
     gesture("tap", 20, H - 20)
     check(top() ~= view, "Salir abre su diálogo")

@@ -163,6 +163,7 @@ function PSPConfigDialog:init()
     self.ges_events = {
         Tap   = { GestureRange:new{ ges = "tap",   range = self.dimen } },
         Swipe = { GestureRange:new{ ges = "swipe", range = self.dimen } },
+        Hold  = { GestureRange:new{ ges = "hold",  range = self.dimen } },
     }
     if Device:hasKeys() then
         self.key_events = { Close = { { Device.input.group.Back } } }
@@ -202,10 +203,8 @@ function PSPConfigDialog:update()
     self:refreshMenuRegion(true)
 end
 
-function PSPConfigDialog:onMakeDefault(name, name_text, values, labels, position)
-    -- Hookeable por Meguru (redirectDefaults)
-    return true
-end
+-- El de KOReader. Meguru lo sustituye en cada panel para guardarlo en sus propios ajustes.
+PSPConfigDialog.onMakeDefault = require("ui/widget/configdialog").onMakeDefault
 
 function PSPConfigDialog:closeDialog()
     UIManager:close(self)
@@ -422,6 +421,11 @@ function PSPConfigDialog:paintTo(bb, x, y)
         self.theme:paintText(bb, x + pad_x, ry, fitFace({ f.sub, f.small }, row_lbl, label_col_w), row_lbl, item.enabled and c.sub or c.dim, label_col_w, c.shadow)
 
         local choices = item.labels or item.vals or {}
+        local function holder(values, labels, pos)
+            if opt.name and type(values) == "table" and values[pos] ~= nil then
+                return function() self:onMakeDefault(opt.name, row_lbl, values, labels, pos) end
+            end
+        end
         local nch = #choices
         local sel = self:findSelectedPos(opt, nch)
 
@@ -449,6 +453,7 @@ function PSPConfigDialog:paintTo(bb, x, y)
                     table.insert(self.hits, {
                         x1 = bx, y1 = ry - s(22), x2 = bx + step_w, y2 = ry + s(18),
                         cb = function() self:applyOptionChoice(opt, ci) end,
+                        hold_cb = holder(opt.values, choices, ci),
                     })
                 end
                 bx = bx + step_w
@@ -471,17 +476,22 @@ function PSPConfigDialog:paintTo(bb, x, y)
 
             if item.enabled then
                 local half_v = math.floor(val_area_w / 2)
+                -- Se guarda el valor real, que puede no estar entre los de la lista
+                local cur = self:getOptionCurrentValue(opt)
+                local hold_cur = holder({ cur }, { cur }, 1)
                 table.insert(self.hits, {
                     x1 = val_x0, y1 = ry - s(22), x2 = val_x0 + half_v, y2 = ry + s(18),
                     cb = function()
                         if sel > 1 then self:applyOptionChoice(opt, sel - 1) end
                     end,
+                    hold_cb = hold_cur,
                 })
                 table.insert(self.hits, {
                     x1 = val_x0 + half_v, y1 = ry - s(22), x2 = x + w - pad_x, y2 = ry + s(18),
                     cb = function()
                         if sel < nch then self:applyOptionChoice(opt, sel + 1) end
                     end,
+                    hold_cb = hold_cur,
                 })
             end
         end
@@ -511,6 +521,17 @@ function PSPConfigDialog:onTap(arg, ges)
         if tx >= h.x1 and tx <= h.x2 and ty >= h.y1 and ty <= h.y2 then
             if h.cb then h.cb() end
             return true
+        end
+    end
+    return true
+end
+
+-- Mantener pulsada una opción la propone como valor por defecto
+function PSPConfigDialog:onHold(arg, ges)
+    for _, h in ipairs(self.hits) do
+        if h.hold_cb and ges.pos.x >= h.x1 and ges.pos.x <= h.x2 and ges.pos.y >= h.y1 and ges.pos.y <= h.y2 then
+            h.hold_cb()
+            break
         end
     end
     return true

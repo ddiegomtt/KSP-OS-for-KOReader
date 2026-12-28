@@ -1,4 +1,5 @@
 -- Datos de la biblioteca: orden, filtros, series, tiempos de lectura e índice de metadatos
+local BookInfo = require("apps/filemanager/filemanagerbookinfo")
 local DataStorage = require("datastorage")
 local DocSettings = require("docsettings")
 local DocumentRegistry = require("document/documentregistry")
@@ -118,10 +119,11 @@ end
 
 function Library.storeProps(fp, doc)
     local ok, props = pcall(doc.getProps, doc)
-    props = ok and type(props) == "table" and props or {}
+    -- Con lo que el usuario haya cambiado en KOReader o desde MangaDex
+    props = BookInfo.extendProps(ok and type(props) == "table" and props or {}, fp)
     getIndex().books[fp] = {
         m = lfs.attributes(fp, "modification"),
-        a = props.authors and props.authors:gsub("%s*\n%s*", ", ") or nil,
+        a = props.authors, -- varios autores: uno por línea
         s = props.series,
         n = tonumber(props.series_index),
     }
@@ -218,6 +220,38 @@ function Library.seriesOf(fp)
     end
 end
 
+-- Libros por autor, ordenado por nombre y con "Sin autor" al final: { { author, files }, ... }.
+-- Devuelve también cuántos faltan por leer. Los cómics no llevan autor legible y se omiten.
+-- shortcut: los coautores indexados antes de la 2.2 siguen juntos ("A, B") hasta que cambie el archivo
+function Library.byAuthor(files)
+    local groups, list, unknown, pending = {}, {}, { author = "Sin autor", files = {} }, 0
+    for _, f in ipairs(files) do
+        local authors = (getMeta(f.filepath) or {}).a or ""
+        if needsIndex(f.filepath) then
+            pending = pending + 1
+        elseif authors:find("%S") then
+            local seen = {}
+            for name in authors:gmatch("[^\n]+") do
+                name = util.trim(name)
+                local key = Library.fold(name)
+                if key ~= "" and not seen[key] then
+                    seen[key] = true
+                    if not groups[key] then
+                        groups[key] = { author = name, files = {}, key = key }
+                        table.insert(list, groups[key])
+                    end
+                    table.insert(groups[key].files, f)
+                end
+            end
+        elseif not COMIC_EXTS[extOf(f.filepath)] then
+            table.insert(unknown.files, f)
+        end
+    end
+    table.sort(list, function(a, b) return a.key < b.key end)
+    if #unknown.files > 0 then table.insert(list, unknown) end
+    return list, pending
+end
+
 -- Agrupa los archivos con serie común (mínimo 2). Conserva el orden de la primera aparición.
 function Library.groupSeries(files)
     local groups, out = {}, {}
@@ -252,26 +286,40 @@ function Library.groupSeries(files)
     return out
 end
 
--- Siguiente tomo de la misma serie en la misma carpeta
-function Library.nextVolume(fp)
+function Library.isComic(fp) return COMIC_EXTS[extOf(fp)] or false end
+
+-- Tomos de la misma serie en la misma carpeta, por orden. Segundo valor: sus números
+function Library.volumes(fp)
     local series, num = Library.seriesOf(fp)
-    if not series then return end
+    if not series then return { fp }, {} end
     local key = Library.fold(series)
     local dir = util.splitFilePathName(fp)
     dir = dir:gsub("/+$", "")
-    local best, best_num
+    local files, nums = { fp }, { [fp] = num }
     local ok, iter, dir_obj = pcall(lfs.dir, dir)
-    if not ok then return end
+    if not ok then return files, nums end
     for name in iter, dir_obj do
         local full = dir .. "/" .. name
         if full ~= fp and name:sub(1, 1) ~= "." and lfs.attributes(full, "mode") == "file" and DocumentRegistry:hasProvider(full) then
             local s, n = Library.seriesOf(full)
-            if s and Library.fold(s) == key and n > num and (not best_num or n < best_num) then
-                best, best_num = full, n
+            if s and Library.fold(s) == key then
+                table.insert(files, full)
+                nums[full] = n
             end
         end
     end
-    return best, best and baseName(best)
+    table.sort(files, function(a, b)
+        if nums[a] ~= nums[b] then return nums[a] < nums[b] end
+        return a < b
+    end)
+    return files, nums
+end
+
+function Library.nextVolume(fp)
+    local files, nums = Library.volumes(fp)
+    for _, file in ipairs(files) do
+        if nums[file] and nums[file] > nums[fp] then return file, baseName(file) end
+    end
 end
 
 ------------------------------------------------------------------------

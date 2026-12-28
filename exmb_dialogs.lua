@@ -1,4 +1,5 @@
 local Blitbuffer = require("ffi/blitbuffer")
+local BookInfo = require("apps/filemanager/filemanagerbookinfo")
 local DataStorage = require("datastorage")
 local Device = require("device")
 local DocSettings = require("docsettings")
@@ -204,6 +205,12 @@ function PSPBookInfoView:loadMetadataAndCover()
             pcall(doc.close, doc)
             EXMBTheme.dropRenderedPages()
         end
+        -- Lo que el usuario haya cambiado en KOReader o desde MangaDex manda sobre el archivo
+        local custom = BookInfo.extendProps({}, fp)
+        for _, key in ipairs({ "title", "authors", "description" }) do
+            if custom[key] then self.meta[key] = custom[key] end
+        end
+        self.meta.authors = self.meta.authors:gsub("\n", ", ")
     end
 end
 
@@ -296,9 +303,6 @@ function PSPBookInfoView:paintTo(bb, x, y)
         end
     end
 
-    -- Botonera inferior oficial PSP (táctil!)
-    local legend_y = y + h - s(56)
-    self.hit_btns = {}
     local actions = {
         { label = "✕ Leer ahora", cb = function()
             UIManager:close(self)
@@ -329,6 +333,19 @@ function PSPBookInfoView:paintTo(bb, x, y)
         end,
     })
 
+    self:paintActions(bb, x, y, actions)
+    self.theme:applyContrast(bb)
+end
+
+-- Botonera inferior oficial PSP (táctil!)
+function PSPBookInfoView:paintActions(bb, x, y, actions)
+    local w, h = self.dimen.w, self.dimen.h
+    local s = function(px) return Screen:scaleBySize(px) end
+    local c = self.theme:getColors()
+    local f = self.theme:getFonts(w, h)
+    local pad = s(26)
+    local legend_y = y + h - s(56)
+    self.hit_btns = {}
     local col_w = math.floor((w - pad * 2) / #actions)
     for i, act in ipairs(actions) do
         local bx = x + pad + (i - 1) * col_w
@@ -340,7 +357,6 @@ function PSPBookInfoView:paintTo(bb, x, y)
         end
         table.insert(self.hit_btns, { x1 = bx, y1 = legend_y - s(10), x2 = bx + col_w, y2 = y + h, cb = act.cb })
     end
-    self.theme:applyContrast(bb)
 end
 
 function PSPBookInfoView:onTap(arg, ges)
@@ -355,6 +371,68 @@ function PSPBookInfoView:onTap(arg, ges)
 end
 
 Dialogs.PSPBookInfoView = PSPBookInfoView
+
+------------------------------------------------------------------------
+-- PSPInfoView: ficha de solo texto (Información de Meguru, Novedades)
+------------------------------------------------------------------------
+local PSPInfoView = PSPBookInfoView:extend{
+    header = nil,
+    title = nil,
+    ratio = nil,      -- 0..1: dibuja la barra de progreso
+    progress = nil,   -- texto junto al porcentaje
+    rows = nil,       -- { { etiqueta, valor }, ... }
+    paragraphs = nil, -- { texto, ... }
+    actions = nil,    -- { { label, cb }, ... }
+}
+
+function PSPInfoView:init()
+    self:initDialog()
+    self.hit_btns = {}
+end
+
+function PSPInfoView:paintTo(bb, x, y)
+    local w, h = self.dimen.w, self.dimen.h
+    local s = function(px) return Screen:scaleBySize(px) end
+    local c = self.theme:getColors()
+    local f = self.theme:getFonts(w, h)
+    local px, pw = x + s(36), w - s(72)
+    local bottom = y + h - s(76)
+
+    self.theme:paintWave(bb, x, y, w, h)
+    local ty = y + self.theme:paintTopStrip(bb, x, y, w, self.header, nil) + s(44)
+    for _, ln in ipairs(wrapLines(self.title, f.title, pw, 2)) do
+        self.theme:paintText(bb, px, ty, f.title, ln, c.fg, pw, c.shadow)
+        ty = ty + s(30)
+    end
+    bb:paintRect(px, ty - s(18), pw, math.max(2, s(2)), c.line)
+    ty = ty + s(14)
+    if self.ratio then
+        local text = string.format("%s  ·  %d%%", self.progress, math.floor(self.ratio * 100 + 0.5))
+        self.theme:paintText(bb, px, ty, f.cat, text, c.fg, pw, c.shadow)
+        self.theme:paintThinProgress(bb, px, ty + s(14), pw, math.max(4, s(5)), self.ratio)
+        ty = ty + s(52)
+    end
+    for _, row in ipairs(self.rows or {}) do
+        if ty > bottom then break end
+        self.theme:paintText(bb, px, ty, f.sub, row[1], c.dim, math.floor(pw * 0.28), c.shadow)
+        self.theme:paintText(bb, px + math.floor(pw * 0.3), ty, f.sub, row[2], c.fg, math.floor(pw * 0.7), c.shadow)
+        ty = ty + s(28)
+    end
+    ty = ty + s(10)
+    for _, text in ipairs(self.paragraphs or {}) do
+        local max_lines = math.floor((bottom - ty) / s(26)) + 1
+        if max_lines < 1 then break end
+        for _, ln in ipairs(wrapLines(text, f.sub, pw, max_lines)) do
+            self.theme:paintText(bb, px, ty, f.sub, ln, c.fg, pw, c.shadow)
+            ty = ty + s(26)
+        end
+        ty = ty + s(12)
+    end
+    self:paintActions(bb, x, y, self.actions)
+    self.theme:applyContrast(bb)
+end
+
+Dialogs.PSPInfoView = PSPInfoView
 
 ------------------------------------------------------------------------
 -- 2. PSPFrontlightView (Ref Sony 11 & 13 · Pantalla #20 Brillo y Calidez)
