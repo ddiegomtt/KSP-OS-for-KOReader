@@ -67,12 +67,12 @@ local XMBView = InputContainer:extend{
 
 function XMBView:init()
     self.theme = EXMBTheme:new(self.plugin_path)
+    self.theme.on_covers_ready = function() UIManager:setDirty(self, "ui") end
     self.hit_cats = {}
     self.hit_items = {}
     self.hit_quick_rows = {}
     self.quick_open = false
     self.quick_focus = 1
-    self.quick_scroll = 0
     self.drill_stack = {}
 
     self:updateLayoutMetrics()
@@ -88,7 +88,7 @@ function XMBView:registerHardwareKeys()
         KeyUp    = { { Input.group.PgBack }, { "Up" } },
         KeyLeft  = { { "Left" } },
         KeyRight = { { "Right" } },
-        KeyPress = { { "Press" }, { "Enter" }, { "Center" } },
+        KeySelect = { { "Press" }, { "Enter" }, { "Center" } },
         KeyBack  = { { Input.group.Back } },
     }
 end
@@ -145,7 +145,8 @@ function XMBView:onKeyRight()
     return true
 end
 
-function XMBView:onKeyPress()
+-- No llamarlo KeyPress: taparía InputContainer:onKeyPress y cualquier tecla abriría el ítem
+function XMBView:onKeySelect()
     if self.quick_open then
         local row = self.hit_quick_rows[self.quick_focus]
         if row and row.action then row.action() end
@@ -355,10 +356,16 @@ function XMBView:convertKOReaderMenuEntries(entries, back_label)
                                 return self:convertKOReaderMenuEntries(resolved_sub, "Subir desde " .. captured_title)
                             end
                             self:pushDrill(captured_title, loader(), loader)
-                        elseif type(captured_entry.callback) == "function" then
-                            pcall(captured_entry.callback, proxy)
-                            self:refreshCurrentDrill()
-                            self:triggerRefresh()
+                        elseif captured_entry.tap_input or captured_entry.tap_input_func then
+                            self:onInput(captured_entry.tap_input or captured_entry.tap_input_func())
+                        else
+                            local callback = captured_entry.callback
+                                or (captured_entry.callback_func and captured_entry.callback_func())
+                            if type(callback) == "function" then
+                                pcall(callback, proxy)
+                                self:refreshCurrentDrill()
+                                self:triggerRefresh()
+                            end
                         end
                     end,
                 })
@@ -402,6 +409,15 @@ function XMBView:readProgressText(filepath)
     return ext_label
 end
 
+-- El progreso exige abrir el .sdr de cada libro: solo se lee para la fila activa
+function XMBView:getItemSub(item)
+    if item.sub == nil and item.filepath then
+        local sub = self:readProgressText(item.filepath)
+        item.sub = sub ~= "" and sub or item.filepath
+    end
+    return item.sub
+end
+
 function XMBView:getRecentBooks()
     local items = {}
     pcall(ReadHistory.reload, ReadHistory)
@@ -409,10 +425,8 @@ function XMBView:getRecentBooks()
         if i > 18 then break end
         if entry.file and util.fileExists(entry.file) then
             local _, filename = util.splitFilePathName(entry.file)
-            local sub = self:readProgressText(entry.file)
             table.insert(items, {
                 title = filename:gsub("%.[^%.]+$", ""),
-                sub = sub ~= "" and sub or entry.file,
                 icon = "sub_book",
                 filepath = entry.file,
             })
@@ -458,12 +472,16 @@ function XMBView:scanFolder(dir_path, extensions, include_back)
                 local ext_low = ext and ext:lower() or ""
                 if not extensions or (ext and extensions[ext_low]) then
                     local is_readable = ALL_EXTS[ext_low] and true or false
-                    local sz = lfs.attributes(full, "size") or 0
-                    local sz_str = (sz >= 1048576) and string.format("%.1f MB", sz / 1048576)
-                        or string.format("%d KB", math.max(1, math.floor(sz / 1024)))
+                    local sub
+                    if not is_readable then
+                        local sz = lfs.attributes(full, "size") or 0
+                        local sz_str = (sz >= 1048576) and string.format("%.1f MB", sz / 1048576)
+                            or string.format("%d KB", math.max(1, math.floor(sz / 1024)))
+                        sub = (ext_low ~= "" and (ext_low:upper() .. "  ·  ") or "") .. sz_str
+                    end
                     table.insert(files, {
                         title = is_readable and name:gsub("%.[^%.]+$", "") or name,
-                        sub = is_readable and self:readProgressText(full) or ((ext_low ~= "" and (ext_low:upper() .. "  ·  ") or "") .. sz_str),
+                        sub = sub,
                         icon = is_readable and "sub_book" or "sub_folder",
                         filepath = is_readable and full or nil,
                         any_filepath = full,
@@ -524,7 +542,6 @@ function XMBView:getCollections()
                 local _, filename = util.splitFilePathName(fp)
                 table.insert(books, {
                     title = filename:gsub("%.[^%.]+$", ""),
-                    sub = self:readProgressText(fp),
                     icon = "sub_book",
                     filepath = fp,
                 })
@@ -966,7 +983,6 @@ function XMBView:buildUnifiedLibraryItems()
                         if ext and exts[ext:lower()] then
                             table.insert(files, {
                                 title = name:gsub("%.[^%.]+$", ""),
-                                sub = self:readProgressText(full),
                                 icon = "sub_book",
                                 filepath = full,
                             })
@@ -1090,15 +1106,16 @@ function XMBView:buildCategories()
     })
     self.files_dir = firstExistingDir({ root, home_dir })
 
+    -- items se carga al entrar en cada categoría (getActiveItems), no las 8 al arrancar
     self.categories = {
-        { id = "settings",    label = "Ajustes",     icon = "cat_settings",    items = self:buildSettingsItems(),          refresh_fn = function() return self:buildSettingsItems() end },
-        { id = "reading",     label = "Leyendo",     icon = "cat_reading",     items = self:getRecentBooks(),              refresh_fn = function() return self:getRecentBooks() end },
-        { id = "library",     label = "Biblioteca",  icon = "cat_library",     items = self:buildUnifiedLibraryItems(),    refresh_fn = function() return self:buildUnifiedLibraryItems() end },
-        { id = "books",       label = "Libros",      icon = "cat_books",       items = self:scanFolder(self.books_dir, BOOK_EXTS, false), refresh_fn = function() return self:scanFolder(self.books_dir, BOOK_EXTS, false) end },
-        { id = "manga",       label = "Manga",       icon = "cat_manga",       items = self:buildMangaItems(self.manga_dir), refresh_fn = function() return self:buildMangaItems(self.manga_dir) end },
-        { id = "files",       label = "Archivos",    icon = "sub_folder",      items = self:scanFolder(self.files_dir, nil, false), refresh_fn = function() return self:scanFolder(self.files_dir, nil, false) end },
-        { id = "collections", label = "Colecciones", icon = "cat_collections", items = self:getCollections(),              refresh_fn = function() return self:getCollections() end },
-        { id = "network",     label = "Red",         icon = "cat_network",     items = self:buildNetworkItems(),           refresh_fn = function() return self:buildNetworkItems() end },
+        { id = "settings",    label = "Ajustes",     icon = "cat_settings",    refresh_fn = function() return self:buildSettingsItems() end },
+        { id = "reading",     label = "Leyendo",     icon = "cat_reading",     refresh_fn = function() return self:getRecentBooks() end },
+        { id = "library",     label = "Biblioteca",  icon = "cat_library",     refresh_fn = function() return self:buildUnifiedLibraryItems() end },
+        { id = "books",       label = "Libros",      icon = "cat_books",       refresh_fn = function() return self:scanFolder(self.books_dir, BOOK_EXTS, false) end },
+        { id = "manga",       label = "Manga",       icon = "cat_manga",       refresh_fn = function() return self:buildMangaItems(self.manga_dir) end },
+        { id = "files",       label = "Archivos",    icon = "sub_folder",      refresh_fn = function() return self:scanFolder(self.files_dir, nil, false) end },
+        { id = "collections", label = "Colecciones", icon = "cat_collections", refresh_fn = function() return self:getCollections() end },
+        { id = "network",     label = "Red",         icon = "cat_network",     refresh_fn = function() return self:buildNetworkItems() end },
     }
 end
 
@@ -1106,7 +1123,9 @@ function XMBView:getActiveItems()
     if #self.drill_stack > 0 then
         return self.drill_stack[#self.drill_stack].items
     end
-    return self.categories[self.cat_index].items or {}
+    local cat = self.categories[self.cat_index]
+    if not cat.items then cat.items = cat.refresh_fn() end
+    return cat.items
 end
 
 function XMBView:refreshCurrentDrill()
@@ -1259,8 +1278,7 @@ function XMBView:buildQuickItems()
                     theme_id = self.theme.theme,
                     onDone = function()
                         self.theme:setTheme(EXMBTheme.getSavedTheme())
-                        self.theme:clearCache()
-                        self.categories[1].items = self:buildSettingsItems()
+                        self.categories[1].items = nil
                         self:refreshCurrentDrill()
                         UIManager:setDirty(self, "full")
                     end,
@@ -1334,7 +1352,7 @@ function XMBView:buildQuickItems()
             UIManager:broadcastEvent(Event:new("SwapRotation"))
             UIManager:nextTick(function()
                 self:onScreenResize()
-                self.categories[1].items = self:buildSettingsItems()
+                self.categories[1].items = nil
                 self:refreshCurrentDrill()
             end)
         end,
@@ -1397,8 +1415,7 @@ function XMBView:openWallpaperPicker()
         theme_id = self.theme.theme,
         onApplied = function(new_theme)
             self.theme:setTheme(new_theme)
-            self.theme:clearCache()
-            self.categories[1].items = self:buildSettingsItems()
+            self.categories[1].items = nil
             self:refreshCurrentDrill()
             UIManager:setDirty(self, "full")
         end,
@@ -1471,11 +1488,17 @@ function XMBView:paintOfficialRightPanel(bb, x, y, w, h)
     -- En vertical arrancamos un poco más arriba para mostrar todas las filas limpias sin amontonar
     local start_y = y + math.floor(h * (is_l and 0.14 or 0.22))
     local avail_h = (y + h - s(36)) - start_y
+    -- La fila enfocada lleva subtítulo debajo: si no cabe en el paso normal, se le reserva su hueco
+    local focus_h = s(52)
     local step = math.min(s(56), math.floor(avail_h / math.max(1, #q_items)))
+    if step < focus_h then
+        step = math.floor((avail_h - focus_h) / math.max(1, #q_items - 1))
+    end
+    local ry = start_y
 
     for idx, item in ipairs(q_items) do
-        local ry = start_y + (idx - 1) * step
         local act = (idx == self.quick_focus)
+        local row_h = act and math.max(step, focus_h) or step
         self.theme:paintText(bb, px + pad_l, ry, act and f.item or f.cat, item.title, act and c.fg or c.dim, max_tw, c.shadow)
         if act then
             -- Firma oficial PSP: línea blanca fina bajo el ítem enfocado (captura 05!)
@@ -1490,9 +1513,10 @@ function XMBView:paintOfficialRightPanel(bb, x, y, w, h)
         table.insert(self.hit_quick_rows, {
             idx = idx,
             y1 = ry - math.floor(step * 0.45),
-            y2 = ry + math.floor(step * 0.55),
+            y2 = ry + row_h - math.floor(step * 0.45) - 1,
             action = item.action,
         })
+        ry = ry + row_h
     end
 
     -- Triángulo blanco ▼ discreto al fondo (Ref captura 05)
@@ -1511,12 +1535,13 @@ function XMBView:paintTo(bb, x, y)
 
     self.hit_cats = {}
     self.hit_items = {}
+    self.theme:resetCoverQueue() -- solo se extraen las portadas visibles ahora
 
     -- 1. Onda PSP 8-bit prerenderizada (classic / silver / paper)
     self.theme:paintWave(bb, x, y, w, h)
 
     -- 2. Logo KSP OS arriba a la IZQUIERDA + reloj y batería PSP [|||] arriba a la DERECHA
-    self.theme:paintKSPLogoTopLeft(bb, x, y, w)
+    local logo_bottom = self.theme:paintKSPLogoTopLeft(bb, x, y, w)
     self.hit_status_bar = self.theme:paintStatusClock(bb, x, y, w, nil, y + s(40))
 
     -- 3. Eje Horizontal X (si el panel derecho está abierto, compactamos suavemente a la izquierda como en captura 05)
@@ -1538,7 +1563,7 @@ function XMBView:paintTo(bb, x, y)
                 idx = idx,
                 x1 = cx - math.floor(step_x / 2),
                 x2 = cx + math.floor(step_x / 2),
-                y1 = axis_y - cat_big,
+                y1 = axis_y - math.floor(cat_big / 2) - s(6),
                 y2 = axis_y + cat_big + s(28),
             })
 
@@ -1575,11 +1600,25 @@ function XMBView:paintTo(bb, x, y)
     local tx       = icon_x + lead_r + s(18)
     local right_margin = math.floor(w * 0.018)
 
-    for idx, item in ipairs(items) do
-        local diff = idx - self.item_index
-        local iy = (diff < 0) and (math.floor(h * 0.13) + (diff + 1) * prev_y) or (focal_y + diff * step_y)
+    -- Con el panel abierto, título y subrayado acaban donde empieza la sombra del panel
+    local text_right = self.quick_open and math.floor(w * (is_l and 0.66 or 0.52)) - s(16) or w
+    -- Límites reales: ni bajo el logo ni sobre los botones inferiores
+    local prev_top = logo_bottom + s(4)
+    local next_bot = h - math.floor(h * 0.026) - s(24)
 
-        if iy > s(48) and iy < h - s(48) and (not self.quick_open or idx == self.item_index) then
+    for idx = math.max(1, self.item_index - 3), #items do
+        local item = items[idx]
+        local diff = idx - self.item_index
+        local half = math.floor(((item.filepath and (diff == 0 and cov_bh or cov_sh)) or (diff == 0 and sub_big or sub_sm)) / 2)
+        local iy
+        if diff < 0 then
+            iy = math.max(math.floor(h * 0.13), prev_top + half) + (diff + 1) * prev_y
+        else
+            iy = focal_y + diff * step_y
+        end
+        if diff > 0 and iy + half > next_bot then break end
+
+        if (diff >= 0 or iy - half >= prev_top) and (not self.quick_open or diff == 0) then
             local is_active = (idx == self.item_index)
 
             if item.filepath then
@@ -1598,19 +1637,20 @@ function XMBView:paintTo(bb, x, y)
                 self.theme:paintIcon(bb, icon_x, iy, sz, item.icon, is_active)
             end
 
-            local max_tw = (self.quick_open and math.floor(w * (is_l and 0.66 or 0.52)) or w) - tx - right_margin
+            local max_tw = text_right - tx - right_margin
             if is_active then
                 self.theme:paintText(bb, tx, iy - s(8), f.title, item.title or "", c.fg, max_tw, c.shadow)
 
                 local line_y = iy
                 local line_h = math.max(2, s(2))
                 if c.shadow then
-                    bb:paintRect(tx, line_y + 2, w - tx - right_margin, line_h, c.shadow_col)
+                    bb:paintRect(tx, line_y + 2, max_tw, line_h, c.shadow_col)
                 end
-                bb:paintRect(tx, line_y, w - tx - right_margin, line_h, c.line)
+                bb:paintRect(tx, line_y, max_tw, line_h, c.line)
 
-                if item.sub and item.sub ~= "" then
-                    self.theme:paintText(bb, tx, iy + s(22), f.sub, item.sub, c.sub, max_tw, c.shadow)
+                local sub = self:getItemSub(item)
+                if sub and sub ~= "" then
+                    self.theme:paintText(bb, tx, iy + s(22), f.sub, sub, c.sub, max_tw, c.shadow)
                 end
             else
                 self.theme:paintText(bb, tx, iy + s(7), f.title, item.title or "", c.dim, max_tw, c.shadow)
@@ -1651,6 +1691,7 @@ end
 
 function XMBView:switchCategory(new_idx)
     if new_idx < 1 or new_idx > #self.categories or new_idx == self.cat_index then return end
+    self.categories[self.cat_index].items = nil
     self.cat_index = new_idx
     self.item_index = 1
     self.drill_stack = {}

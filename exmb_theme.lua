@@ -7,6 +7,7 @@ local ImageWidget = require("ui/widget/imagewidget")
 local RenderImage = require("ui/renderimage")
 local RenderText = require("ui/rendertext")
 local Screen = Device.screen
+local UIManager = require("ui/uimanager")
 local ffi = require("ffi")
 local lfs = require("libs/libkoreader-lfs")
 local util = require("util")
@@ -130,8 +131,9 @@ function EXMBTheme:applyContrast(bb, rx, ry, rw, rh)
         else
             return
         end
-        local data = bb.data
-        if not data then return end
+        if not bb.data then return end
+        -- bb.data es un puntero a píxeles (Color8*, ColorRGB32*...), no a bytes
+        local data = ffi.cast("uint8_t *", bb.data)
         local stride = tonumber(bb.stride)
         local bw = tonumber(bb.w)
         local bh = tonumber(bb.h)
@@ -224,35 +226,6 @@ function EXMBTheme.getToneOf(t)
     return "classic"
 end
 
--- Familia de ondas del tema ("classic", "horizon", "mist")
-function EXMBTheme.getWaveFamilyOf(t)
-    local norm = EXMBTheme.normalizeTheme(t)
-    if norm:sub(1, 8) == "horizon_" then return "horizon" end
-    if norm:sub(1, 5) == "mist_" then return "mist" end
-    return "classic"
-end
-
--- Combina una familia de onda con un contraste/tono ("dark", "silver", "paper")
-function EXMBTheme.composeTheme(family, tone)
-    if family == "horizon" or family == "mist" then
-        local suffix = (tone == "paper") and "paper" or ((tone == "silver") and "silver" or "dark")
-        return family .. "_" .. suffix
-    end
-    if tone == "paper" then return "paper" end
-    if tone == "silver" then return "silver" end
-    return "classic"
-end
-
-function EXMBTheme.setThemeContrastTone(tone)
-    local fam = EXMBTheme.getWaveFamilyOf(EXMBTheme.getSavedTheme())
-    local nxt = EXMBTheme.composeTheme(fam, tone)
-    if G_reader_settings then
-        G_reader_settings:saveSetting(EXMBTheme.THEME_KEY, nxt)
-    end
-    EXMBTheme.setCustomWallpaper("")
-    return nxt
-end
-
 function EXMBTheme.getBootStyle()
     local s = G_reader_settings and G_reader_settings:readSetting(EXMBTheme.BOOT_STYLE_KEY) or "horizon_dark"
     if s == "horizon" then s = "horizon_dark" end
@@ -334,19 +307,30 @@ function EXMBTheme.cycleTheme(current)
     return "classic"
 end
 
+-- Imágenes compartidas por todas las vistas: sin esto cada diálogo volvía a
+-- cargar y escalar su propio fondo, iconos y carátulas. Se liberan al cerrar la última.
+local MAX_COVERS = 14
+local shared = { live = 0, cache = {}, covers = {}, cover_order = {}, cover_missing = {} }
+
+local function freeImage(img)
+    pcall(img.free, img)
+end
+
+local function freeCover(key)
+    local entry = shared.covers[key]
+    if entry then
+        freeImage(entry.img)
+        if entry.shadow then freeImage(entry.shadow) end
+        shared.covers[key] = nil
+    end
+end
+
 function EXMBTheme:new(plugin_path, theme)
     local o = setmetatable({}, self)
     o.plugin_path = plugin_path
     o.assets_dir = plugin_path .. "/assets"
     o.theme = EXMBTheme.normalizeTheme(theme or EXMBTheme.getSavedTheme())
-    o.cache = {}
-    o.cover_cache = {}
-    o.cover_order = {}
-    o.cover_missing = {}
-    o.bg_widget = nil
-    o.bg_key = nil
-    o.fonts = nil
-    o.fonts_landscape = nil
+    shared.live = shared.live + 1
     return o
 end
 
@@ -370,49 +354,47 @@ function EXMBTheme:getLabel()
     return EXMBTheme.THEME_LABELS[self.theme] or "Clásico · Oscuro"
 end
 
+local COLORS = {
+    paper = {
+        bg_fallback = Blitbuffer.COLOR_WHITE,
+        fg          = Blitbuffer.COLOR_BLACK,
+        dim         = Blitbuffer.COLOR_GRAY_5,
+        sub         = Blitbuffer.COLOR_GRAY_3,
+        line        = Blitbuffer.COLOR_BLACK,
+        sep         = Blitbuffer.COLOR_GRAY_9,
+        track       = Blitbuffer.COLOR_GRAY_B,
+        fill_bar    = Blitbuffer.COLOR_BLACK,
+        shadow      = false,
+        shadow_col  = Blitbuffer.COLOR_GRAY_B,
+    },
+    silver = {
+        bg_fallback = Blitbuffer.COLOR_GRAY_B,
+        fg          = Blitbuffer.COLOR_WHITE,
+        dim         = Blitbuffer.COLOR_GRAY_E,
+        sub         = Blitbuffer.COLOR_WHITE,
+        line        = Blitbuffer.COLOR_WHITE,
+        sep         = Blitbuffer.COLOR_GRAY_C,
+        track       = Blitbuffer.COLOR_GRAY_7,
+        fill_bar    = Blitbuffer.COLOR_WHITE,
+        shadow      = true,
+        shadow_col  = Blitbuffer.COLOR_GRAY_3,
+    },
+    classic = {
+        bg_fallback = Blitbuffer.COLOR_GRAY_2,
+        fg          = Blitbuffer.COLOR_WHITE,
+        dim         = Blitbuffer.COLOR_GRAY_B,
+        sub         = Blitbuffer.COLOR_GRAY_D,
+        line        = Blitbuffer.COLOR_WHITE,
+        sep         = Blitbuffer.COLOR_GRAY_6,
+        track       = Blitbuffer.COLOR_GRAY_6,
+        fill_bar    = Blitbuffer.COLOR_WHITE,
+        shadow      = true,
+        shadow_col  = Blitbuffer.COLOR_GRAY_1,
+    },
+}
+
 function EXMBTheme:getColors()
-    local tone = self:getTone()
-    if tone == "paper" then
-        return {
-            bg_fallback = Blitbuffer.COLOR_WHITE,
-            fg          = Blitbuffer.COLOR_BLACK,
-            dim         = Blitbuffer.COLOR_GRAY_5,
-            sub         = Blitbuffer.COLOR_GRAY_3,
-            line        = Blitbuffer.COLOR_BLACK,
-            sep         = Blitbuffer.COLOR_GRAY_9,
-            track       = Blitbuffer.COLOR_GRAY_B,
-            fill_bar    = Blitbuffer.COLOR_BLACK,
-            shadow      = false,
-            shadow_col  = Blitbuffer.COLOR_GRAY_B,
-        }
-    elseif tone == "silver" then
-        return {
-            bg_fallback = Blitbuffer.COLOR_GRAY_B,
-            fg          = Blitbuffer.COLOR_WHITE,
-            dim         = Blitbuffer.COLOR_GRAY_E,
-            sub         = Blitbuffer.COLOR_WHITE,
-            line        = Blitbuffer.COLOR_WHITE,
-            sep         = Blitbuffer.COLOR_GRAY_C,
-            track       = Blitbuffer.COLOR_GRAY_7,
-            fill_bar    = Blitbuffer.COLOR_WHITE,
-            shadow      = true,
-            shadow_col  = Blitbuffer.COLOR_GRAY_3,
-        }
-    else
-        -- classic
-        return {
-            bg_fallback = Blitbuffer.COLOR_GRAY_2,
-            fg          = Blitbuffer.COLOR_WHITE,
-            dim         = Blitbuffer.COLOR_GRAY_B,
-            sub         = Blitbuffer.COLOR_GRAY_D,
-            line        = Blitbuffer.COLOR_WHITE,
-            sep         = Blitbuffer.COLOR_GRAY_6,
-            track       = Blitbuffer.COLOR_GRAY_6,
-            fill_bar    = Blitbuffer.COLOR_WHITE,
-            shadow      = true,
-            shadow_col  = Blitbuffer.COLOR_GRAY_1,
-        }
-    end
+    return COLORS[self:getTone()]
 end
 
 function EXMBTheme:getFonts(w, h)
@@ -442,32 +424,62 @@ function EXMBTheme:getFonts(w, h)
 end
 
 function EXMBTheme:clearCache()
-    if self.bg_widget then
-        pcall(self.bg_widget.free, self.bg_widget)
-        self.bg_widget = nil
-        self.bg_key = nil
+    if shared.bg_widget then
+        freeImage(shared.bg_widget)
+        shared.bg_widget = nil
+        shared.bg_key = nil
     end
-    for _, img in pairs(self.cache) do
-        pcall(img.free, img)
+    for _, img in pairs(shared.cache) do
+        freeImage(img)
     end
-    self.cache = {}
-    for _, img in pairs(self.cover_cache) do
-        pcall(img.free, img)
+    shared.cache = {}
+    for key in pairs(shared.covers) do
+        freeCover(key)
     end
-    self.cover_cache = {}
-    self.cover_order = {}
+    shared.cover_order = {}
 end
 
 function EXMBTheme:free()
-    self:clearCache()
+    if self.freed then return end
+    self.freed = true
+    self.cover_queue = nil
     self.fonts = nil
+    shared.live = shared.live - 1
+    self:releaseIfIdle()
+end
+
+-- El tema de los avisos no cuenta como vista: suelta sus imágenes si no hay ninguna abierta
+function EXMBTheme:releaseIfIdle()
+    if shared.live <= 0 then
+        self:clearCache()
+        shared.cover_missing = {}
+    end
+end
+
+-- La mezcla alfa en C ignora la inversión por software del modo noche: se pinta sobre
+-- la zona sin invertir y se vuelve a invertir, para que no salgan paneles y sombras en negativo.
+local function paintImage(img, bb, x, y)
+    return pcall(function()
+        if not (img.alpha and bb.getInverse and bb:getInverse() == 1) then
+            img:paintTo(bb, x, y)
+            return
+        end
+        local size = img:getSize()
+        bb:setInverse(0)
+        bb:invertRect(x, y, size.w, size.h)
+        local ok, err = pcall(img.paintTo, img, bb, x, y)
+        bb:invertRect(x, y, size.w, size.h)
+        bb:setInverse(1)
+        if not ok then error(err, 0) end
+    end)
 end
 
 function EXMBTheme:_getImage(path, w, h, alpha, is_icon, scale_factor)
-    if not path or not util.fileExists(path) then return nil end
+    if not path then return nil end
     local key = string.format("%s@%dx%d@%s", path, w or 0, h or 0, tostring(scale_factor or "fit"))
-    if not self.cache[key] then
-        self.cache[key] = ImageWidget:new{
+    if not shared.cache[key] then
+        if not util.fileExists(path) then return nil end
+        shared.cache[key] = ImageWidget:new{
             file = path,
             file_do_cache = false, -- Nunca desborda el ImageCache LRU global
             width = w,
@@ -477,7 +489,7 @@ function EXMBTheme:_getImage(path, w, h, alpha, is_icon, scale_factor)
             is_icon = is_icon and true or false,
         }
     end
-    return self.cache[key]
+    return shared.cache[key]
 end
 
 ------------------------------------------------------------------------
@@ -490,17 +502,17 @@ function EXMBTheme:paintWave(bb, x, y, w, h)
     local custom_wp = EXMBTheme.getCustomWallpaper()
     local orient = (w > h) and "landscape" or "portrait"
     local key = (custom_wp ~= "" and ("custom:" .. custom_wp) or (self.theme .. "_" .. orient)) .. "_" .. w .. "x" .. h
-    if self.bg_key ~= key then
-        if self.bg_widget then
-            pcall(self.bg_widget.free, self.bg_widget)
-            self.bg_widget = nil
+    if shared.bg_key ~= key then
+        if shared.bg_widget then
+            freeImage(shared.bg_widget)
+            shared.bg_widget = nil
         end
         local f = (custom_wp ~= "") and custom_wp or (self.assets_dir .. "/bg/wave_" .. self.theme .. "_" .. orient .. ".png")
         if not util.fileExists(f) then
             f = self.assets_dir .. "/bg/wave_" .. self.theme .. "_portrait.png"
         end
         if util.fileExists(f) then
-            self.bg_widget = ImageWidget:new{
+            shared.bg_widget = ImageWidget:new{
                 file = f,
                 file_do_cache = false,
                 width = w,
@@ -509,15 +521,15 @@ function EXMBTheme:paintWave(bb, x, y, w, h)
                 alpha = false,
                 is_icon = true,
             }
-            self.bg_key = key
+            shared.bg_key = key
         end
     end
-    if self.bg_widget then
-        local ok = pcall(self.bg_widget.paintTo, self.bg_widget, bb, x, y)
+    if shared.bg_widget then
+        local ok = paintImage(shared.bg_widget, bb, x, y)
         if not ok then
-            pcall(self.bg_widget.free, self.bg_widget)
-            self.bg_widget = nil
-            self.bg_key = nil
+            freeImage(shared.bg_widget)
+            shared.bg_widget = nil
+            shared.bg_key = nil
         end
     end
 end
@@ -536,7 +548,7 @@ function EXMBTheme:paintKSPLogoTopLeft(bb, x, y, w)
     local ly = y + s(18)
     local img = self:_getImage(path, lw, lh, true, true, nil)
     if img then
-        pcall(img.paintTo, img, bb, lx, ly)
+        paintImage(img, bb, lx, ly)
     end
     return ly + lh
 end
@@ -556,7 +568,7 @@ function EXMBTheme:paintIcon(bb, cx, cy, sz, name, is_active)
     local img = self:_getImage(path, sz, sz, true, true, nil)
     if img then
         local half = math.floor(sz / 2)
-        return pcall(img.paintTo, img, bb, math.floor(cx - half), math.floor(cy - half))
+        return paintImage(img, bb, math.floor(cx - half), math.floor(cy - half))
     end
     return false
 end
@@ -578,7 +590,7 @@ function EXMBTheme:paintRightPanelBackdrop(bb, panel_x, y, panel_w, h)
         local cy = y
         local end_y = y + h
         while cy < end_y do
-            local ok = pcall(strip.paintTo, strip, bb, draw_x, cy)
+            local ok = paintImage(strip, bb, draw_x, cy)
             if not ok then break end
             cy = cy + slice_h
         end
@@ -598,7 +610,7 @@ function EXMBTheme:paintTopStrip(bb, x, y, w, left_title, right_text)
     local path = self.assets_dir .. "/ui/top_strip_" .. self:getTone() .. ".png"
     local strip = self:_getImage(path, w, total_h, true, true, nil)
     if strip then
-        pcall(strip.paintTo, strip, bb, x, y)
+        paintImage(strip, bb, x, y)
     else
         local c = self:getColors()
         bb:paintRect(x, y, w, bar_h, self:isPaper() and Blitbuffer.COLOR_GRAY_D or Blitbuffer.COLOR_GRAY_2)
@@ -625,7 +637,7 @@ function EXMBTheme:paintBottomScrim(bb, x, y, w, h)
     local path = self.assets_dir .. "/ui/bottom_scrim_" .. self:getTone() .. ".png"
     local img = self:_getImage(path, w, h, true, true, nil)
     if img then
-        return pcall(img.paintTo, img, bb, x, y)
+        return paintImage(img, bb, x, y)
     end
     bb:paintRect(x, y, w, h, self:isPaper() and Blitbuffer.COLOR_GRAY_E or Blitbuffer.COLOR_GRAY_1)
     return false
@@ -638,21 +650,32 @@ function EXMBTheme:paintFocusGlow(bb, cx, cy, sz)
     local img = self:_getImage(path, sz, sz, true, true, nil)
     if img then
         local half = math.floor(sz / 2)
-        return pcall(img.paintTo, img, bb, math.floor(cx - half), math.floor(cy - half))
+        return paintImage(img, bb, math.floor(cx - half), math.floor(cy - half))
     end
     return false
 end
 
 -- Sombra Gaussiana prerenderizada detrás de portadas (captura 04 Saved Data)
-function EXMBTheme:paintCoverShadow(bb, cx, cy, cw, ch)
+-- entry: carátula en caché dueña de la sombra (cada portada tiene su tamaño, se liberan juntas)
+function EXMBTheme:paintCoverShadow(bb, cx, cy, cw, ch, entry)
     local pad_x = math.max(12, math.floor(cw * 0.14))
     local pad_y = math.max(12, math.floor(ch * 0.10))
-    local sw = cw + pad_x * 2
-    local sh = ch + pad_y * 2
-    local path = self.assets_dir .. "/ui/cover_shadow.png"
-    local img = self:_getImage(path, sw, sh, true, true, nil)
+    local img
+    if entry then
+        entry.shadow = entry.shadow or ImageWidget:new{
+            file = self.assets_dir .. "/ui/cover_shadow.png",
+            file_do_cache = false,
+            width = cw + pad_x * 2,
+            height = ch + pad_y * 2,
+            alpha = true,
+            is_icon = true,
+        }
+        img = entry.shadow
+    else
+        img = self:_getImage(self.assets_dir .. "/ui/cover_shadow.png", cw + pad_x * 2, ch + pad_y * 2, true, true, nil)
+    end
     if img then
-        return pcall(img.paintTo, img, bb, cx - pad_x, cy - pad_y)
+        return paintImage(img, bb, cx - pad_x, cy - pad_y)
     end
     return false
 end
@@ -670,114 +693,170 @@ local function simpleHash(str)
     return string.format("%08x%08x", h1, h2)
 end
 
+local function coverCachePath(filepath)
+    return DataStorage:getDataDir() .. "/cache/exmb_covers/" .. simpleHash(filepath) .. ".png"
+end
+
 function EXMBTheme:invalidateCoverCache(filepath)
     if not filepath then return end
-    self.cover_missing[filepath] = nil
-    local cache_png = DataStorage:getDataDir() .. "/cache/exmb_covers/" .. simpleHash(filepath) .. ".png"
-    pcall(os.remove, cache_png)
-    for k, img in pairs(self.cover_cache) do
-        if k:sub(1, #filepath + 1) == (filepath .. "@") then
-            pcall(img.free, img)
-            self.cover_cache[k] = nil
+    shared.cover_missing[filepath] = nil
+    pcall(os.remove, coverCachePath(filepath))
+    for i = #shared.cover_order, 1, -1 do
+        local key = shared.cover_order[i]
+        if key:sub(1, #filepath + 1) == (filepath .. "@") then
+            freeCover(key)
+            table.remove(shared.cover_order, i)
         end
     end
 end
 
-function EXMBTheme:getCoverThumbWidget(filepath, cw, ch)
-    if not filepath or filepath == "" or self.cover_missing[filepath] then
+-- Sacar la portada de un PDF/CBZ deja su página entera en la DocCache de KOReader
+-- (varios MB por libro). Sin lector abierto nadie la va a usar.
+function EXMBTheme.dropRenderedPages()
+    local ok, ReaderUI = pcall(require, "apps/reader/readerui")
+    if ok and ReaderUI.instance then return end
+    local ok_c, DocCache = pcall(require, "document/doccache")
+    if ok_c and DocCache.clear then pcall(DocCache.clear, DocCache) end
+end
+
+-- Extrae la portada del documento a la caché en disco (única parte lenta)
+local function extractCover(filepath)
+    util.makePath(DataStorage:getDataDir() .. "/cache/exmb_covers")
+    local cache_png = coverCachePath(filepath)
+    local ok_open, doc = pcall(DocumentRegistry.openDocument, DocumentRegistry, filepath)
+    if not ok_open or not doc then return false end
+    -- crengine: solo metadatos; sin esto cargaría el libro entero para sacar la portada
+    local loaded = true
+    if doc.loadDocument then
+        local ok_l, res = pcall(doc.loadDocument, doc, false)
+        loaded = ok_l and res
+    end
+    if loaded and doc.getCoverPageImage then
+        local ok_c, cover_bb = pcall(doc.getCoverPageImage, doc)
+        if ok_c and cover_bb then
+            -- Mantener relación de aspecto real de cada portada al generar la miniatura
+            local ow, oh = cover_bb:getWidth(), cover_bb:getHeight()
+            local sc = math.min(180 / math.max(1, ow), 240 / math.max(1, oh), 1)
+            local tw = math.max(16, math.floor(ow * sc + 0.5))
+            local th = math.max(16, math.floor(oh * sc + 0.5))
+            local ok_s, scaled = pcall(RenderImage.scaleBlitBuffer, RenderImage, cover_bb, tw, th, true)
+            local target_bb = (ok_s and scaled) or cover_bb
+            pcall(target_bb.writeToFile, target_bb, cache_png, "png", nil, true)
+            pcall(target_bb.free, target_bb)
+        end
+    end
+    pcall(doc.close, doc)
+    EXMBTheme.dropRenderedPages()
+    return util.fileExists(cache_png)
+end
+
+-- Las portadas que faltan se extraen de una en una entre toques; al acabar se avisa
+-- una sola vez (on_covers_ready) para no encadenar refrescos E-Ink.
+function EXMBTheme:resetCoverQueue()
+    self.cover_queue = {}
+end
+
+function EXMBTheme:queueCover(filepath)
+    if not self.cover_queue then return end
+    table.insert(self.cover_queue, filepath)
+    if self.cover_task then return end
+    self.cover_task = true
+    local function step()
+        local fp = self.cover_queue and table.remove(self.cover_queue, 1)
+        if fp then
+            if extractCover(fp) then
+                self.covers_new = true
+            else
+                shared.cover_missing[fp] = true
+            end
+        end
+        if self.cover_queue and #self.cover_queue > 0 then
+            UIManager:scheduleIn(0.05, step)
+            return
+        end
+        self.cover_task = nil
+        if self.covers_new and self.cover_queue and self.on_covers_ready then
+            self.on_covers_ready()
+        end
+        self.covers_new = nil
+    end
+    UIManager:scheduleIn(0.05, step)
+end
+
+function EXMBTheme:getCoverThumb(filepath, cw, ch)
+    if not filepath or filepath == "" or shared.cover_missing[filepath] then
         return nil
     end
     local key = string.format("%s@%dx%d", filepath, cw, ch)
-    if self.cover_cache[key] then
-        return self.cover_cache[key]
+    if shared.covers[key] then
+        return shared.covers[key]
     end
-
-    local cache_dir = DataStorage:getDataDir() .. "/cache/exmb_covers"
-    util.makePath(cache_dir)
-    local cache_png = cache_dir .. "/" .. simpleHash(filepath) .. ".png"
-
+    local cache_png = coverCachePath(filepath)
     if not util.fileExists(cache_png) then
-        local ok_open, doc = pcall(DocumentRegistry.openDocument, DocumentRegistry, filepath)
-        local extracted = false
-        if ok_open and doc then
-            if doc.getCoverPageImage then
-                local ok_c, cover_bb = pcall(doc.getCoverPageImage, doc)
-                if ok_c and cover_bb then
-                    -- Mantener relación de aspecto real de cada portada al generar la miniatura
-                    local ow, oh = cover_bb:getWidth(), cover_bb:getHeight()
-                    local sc = math.min(180 / math.max(1, ow), 240 / math.max(1, oh), 1)
-                    local tw = math.max(16, math.floor(ow * sc + 0.5))
-                    local th = math.max(16, math.floor(oh * sc + 0.5))
-                    local ok_s, scaled = pcall(RenderImage.scaleBlitBuffer, RenderImage, cover_bb, tw, th, true)
-                    local target_bb = (ok_s and scaled) or cover_bb
-                    local ok_w = pcall(target_bb.writeToFile, target_bb, cache_png, "png", nil, true)
-                    if ok_w and util.fileExists(cache_png) then
-                        extracted = true
-                    end
-                    pcall(target_bb.free, target_bb)
-                end
-            end
-            pcall(doc.close, doc)
-        end
-        if not extracted then
-            self.cover_missing[filepath] = true
-            return nil
-        end
+        self:queueCover(filepath)
+        return nil
     end
 
-    -- Caché acotada en RAM (máx. 14 carátulas simultáneas, file_do_cache = false)
-    if #self.cover_order >= 14 then
-        local oldest = table.remove(self.cover_order, 1)
-        if oldest and self.cover_cache[oldest] then
-            pcall(self.cover_cache[oldest].free, self.cover_cache[oldest])
-            self.cover_cache[oldest] = nil
-        end
+    if #shared.cover_order >= MAX_COVERS then
+        freeCover(table.remove(shared.cover_order, 1))
     end
-
-    local widget = ImageWidget:new{
-        file = cache_png,
-        file_do_cache = false,
-        width = cw,
-        height = ch,
-        scale_factor = 0,
-        alpha = false,
-        is_icon = true,
+    local entry = {
+        img = ImageWidget:new{
+            file = cache_png,
+            file_do_cache = false,
+            width = cw,
+            height = ch,
+            scale_factor = 0,
+            alpha = false,
+            is_icon = true,
+        },
     }
-    self.cover_cache[key] = widget
-    table.insert(self.cover_order, key)
-    return widget
+    shared.covers[key] = entry
+    table.insert(shared.cover_order, key)
+    return entry
+end
+
+-- Portada con sombra y marco ceñidos a su tamaño REAL dentro de la caja cw x ch centrada
+-- (ImageWidget:getSize() devuelve la caja, no la imagen). Devuelve false si no hay imagen.
+function EXMBTheme:paintCoverImage(bb, center_x, center_y, img, entry)
+    local ok, rw, rh = pcall(function()
+        img:getSize() -- fuerza el renderizado
+        return img:getCurrentWidth(), img:getCurrentHeight()
+    end)
+    if not ok or not rw or rw <= 0 or rh <= 0 then return false end
+    local ox = math.floor(center_x - img.width / 2)
+    local oy = math.floor(center_y - img.height / 2)
+    local bx = ox - math.floor(rw / 2 - img.width / 2)
+    local by = oy - math.floor(rh / 2 - img.height / 2)
+    self:paintCoverShadow(bb, bx, by, rw, rh, entry)
+    paintImage(img, bb, ox, oy)
+    if Screen.night_mode then
+        bb:invertRect(bx, by, rw, rh) -- las portadas no se ven en negativo en modo noche
+    end
+    return true, bx, by, rw, rh
 end
 
 -- Pinta una carátula estilo ICON0 del menú de juegos de PSP adaptando sombra y borde al tamaño REAL de la portada
 function EXMBTheme:paintBookCoverCard(bb, center_x, center_y, cw, ch, filepath, is_active)
     local s = function(px) return Screen:scaleBySize(px) end
     local c = self:getColors()
-    local rw, rh = cw, ch
 
-    local img = self:getCoverThumbWidget(filepath, cw, ch)
-    if img then
-        local ok_sz, sz = pcall(img.getSize, img)
-        if ok_sz and sz and sz.w > 0 and sz.h > 0 then
-            rw, rh = sz.w, sz.h
-        end
+    local entry = self:getCoverThumb(filepath, cw, ch)
+    local ok, bx, by, rw, rh
+    if entry then
+        ok, bx, by, rw, rh = self:paintCoverImage(bb, center_x, center_y, entry.img, entry)
     end
-
-    local bx = math.floor(center_x - rw / 2)
-    local by = math.floor(center_y - rh / 2)
-
-    -- 1. Sombra Gaussiana prerenderizada ajustada al tamaño exacto de la portada
-    self:paintCoverShadow(bb, bx, by, rw, rh)
-
-    -- 2. Portada real (o tarjeta con icono sub_book si no tiene portada)
-    if img then
-        pcall(img.paintTo, img, bb, bx, by)
-    else
-        local card_bg = self:isPaper() and Blitbuffer.COLOR_GRAY_E or Blitbuffer.COLOR_GRAY_2
-        bb:paintRect(bx, by, rw, rh, card_bg)
+    if not ok then
+        -- Tarjeta con icono sub_book si no tiene portada (o aún se está extrayendo)
+        rw, rh = cw, ch
+        bx = math.floor(center_x - rw / 2)
+        by = math.floor(center_y - rh / 2)
+        self:paintCoverShadow(bb, bx, by, rw, rh)
+        bb:paintRect(bx, by, rw, rh, self:isPaper() and Blitbuffer.COLOR_GRAY_E or Blitbuffer.COLOR_GRAY_2)
         self:paintIcon(bb, center_x, center_y, math.floor(rw * 0.68), "sub_book", is_active)
     end
 
-    -- 3. Marco característico ajustado exactamente al borde de la portada
+    -- Marco característico ajustado exactamente al borde de la portada
     local border_w = is_active and math.max(2, s(2)) or math.max(1, s(1))
     local border_col = is_active and c.fg or c.sep
     bb:paintBorder(bx, by, rw, rh, border_w, border_col, 0)
@@ -788,6 +867,12 @@ end
 ------------------------------------------------------------------------
 function EXMBTheme:paintText(bb, x, y, face, text, color, max_w, with_shadow)
     if not text or text == "" then return end
+    if max_w then
+        if max_w <= 0 then return end
+        if RenderText:sizeUtf8Text(0, false, face, text, true).x > max_w then
+            text = RenderText:truncateTextByWidth(text, face, max_w, true)
+        end
+    end
     if with_shadow then
         local sh = math.max(1, Screen:scaleBySize(1))
         local c = self:getColors()
@@ -834,7 +919,7 @@ function EXMBTheme:paintBattery(bb, bx, by, batt, is_charging)
         local bfname = self:isPaper() and "bolt_paper.png" or "bolt_psp.png"
         local bimg = self:_getImage(self.assets_dir .. "/ui/" .. bfname, bsz, bsz, true, true, nil)
         if bimg then
-            pcall(bimg.paintTo, bimg, bb, bx - s(4) - bsz, by + math.floor((bh - bsz) / 2))
+            paintImage(bimg, bb, bx - s(4) - bsz, by + math.floor((bh - bsz) / 2))
         end
     end
 end
