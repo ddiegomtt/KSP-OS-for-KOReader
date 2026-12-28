@@ -156,6 +156,9 @@ function PSPConfigDialog:init()
     self.panel_index = self.panel_index or 1
     self.row_scroll = 0
     self.hits = {}
+    -- Con un dedo aún en la pantalla, el panel se ha abierto a mitad de un gesto que falta por terminar
+    local detector = Device.input.gesture_detector
+    self.opened_by_pan = detector and detector.active_contacts and next(detector.active_contacts) ~= nil
 
     self.ges_events = {
         Tap   = { GestureRange:new{ ges = "tap",   range = self.dimen } },
@@ -530,8 +533,9 @@ function PSPConfigDialog:onSwipe(arg, ges)
         if top then UIManager:close(top) end
         return self:onClose()
     elseif dir == "west" then
-        local total = self.config_options and #self.config_options or 1
-        if self.panel_index < total then
+        -- Las pestañas sin opciones son botones (Información de Meguru): solo se abren tocándolas
+        local nxt = self.config_options and self.config_options[self.panel_index + 1]
+        if nxt and #(nxt.options or {}) > 0 then
             self:onShowConfigPanel(self.panel_index + 1)
         end
         return true

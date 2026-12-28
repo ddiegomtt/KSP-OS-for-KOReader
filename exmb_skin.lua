@@ -38,6 +38,9 @@ if not ok_rc then ReaderConfig = nil end
 
 local ok_rs, ReaderStatus = pcall(require, "apps/reader/modules/readerstatus")
 
+local ok_cd, ConfigDialog = pcall(require, "ui/widget/configdialog")
+if not ok_cd then ConfigDialog = nil end
+
 local EXMBSkin = {}
 EXMBSkin.SKIN_NOTIF_KEY = "exmb_skin_notifications"
 EXMBSkin.SKIN_SLEEP_KEY = "kspos_screensaver_enabled"
@@ -334,6 +337,7 @@ local orig_ss_setup = nil
 local orig_ss_expects_portrait = nil
 local orig_reader_menu_show = nil
 local orig_reader_config_show = nil
+local orig_config_dialog_new = nil
 local orig_end_of_book = nil
 local close_hooked = false
 local skin_theme = nil
@@ -1142,57 +1146,39 @@ function EXMBSkin.install(plugin_path)
         end
     end
 
-    -- D. Hook reversible para Panel Inferior del Lector (EPUB CreOptions, PDF KoptOptions y Meguru 5-tabs!)
+    -- D. Panel inferior del lector. El hook va en ConfigDialog y no en ReaderConfig porque Meguru (1.10+)
+    -- abre su propio panel sin pasar por ReaderConfig: así sirve para EPUB, PDF y cualquier versión de Meguru
+    if ConfigDialog and not orig_config_dialog_new then
+        orig_config_dialog_new = ConfigDialog.new
+        local want_native = false
+        ConfigDialog.new = function(class, o)
+            if want_native or class ~= ConfigDialog or not (o and o.ui and o.config_options) or not canSkinReader() then
+                return orig_config_dialog_new(class, o)
+            end
+            local ok_cfg, dialog = pcall(function()
+                return ReaderUI_PSP.PSPConfigDialog:new{
+                    plugin_path = skin_plugin_path,
+                    document = o.document,
+                    ui = o.ui,
+                    configurable = o.configurable,
+                    config_options = o.config_options,
+                    close_callback = o.close_callback,
+                    onOpenNative = function()
+                        want_native = true
+                        pcall(o.ui.config.onShowConfigMenu, o.ui.config)
+                        want_native = false
+                    end,
+                }
+            end)
+            if ok_cfg then return dialog end
+            return orig_config_dialog_new(class, o)
+        end
+    end
     if ReaderConfig and not orig_reader_config_show and type(ReaderConfig.onShowConfigMenu) == "function" then
         orig_reader_config_show = ReaderConfig.onShowConfigMenu
         ReaderConfig.onShowConfigMenu = function(self)
-            if not canSkinReader() then
-                return orig_reader_config_show(self)
-            end
-            if self.config_dialog then return true end -- ya abierto: no apilar otro
-            local captured_options = self.options
-            local ok_cfg = pcall(function()
-                self.config_dialog = ReaderUI_PSP.PSPConfigDialog:new{
-                    plugin_path = skin_plugin_path,
-                    document = self.document,
-                    ui = self.ui,
-                    configurable = self.configurable,
-                    config_options = captured_options,
-                    panel_index = self.last_panel_index or 1,
-                    is_always_active = true,
-                    covers_footer = true,
-                    close_callback = function()
-                        if self.onCloseCallback then self:onCloseCallback() end
-                    end,
-                    onOpenNative = function()
-                        local prev = self.options
-                        self.options = captured_options
-                        orig_reader_config_show(self)
-                        self.options = prev
-                    end,
-                }
-                stopHighlightIndicator(self.ui)
-                if self.ui then
-                    self.ui:handleEvent(Event:new("DisableHinting"))
-                end
-                self.config_dialog:onShowConfigPanel(self.last_panel_index or 1)
-                UIManager:show(self.config_dialog)
-                if self.ui then
-                    self.ui:handleEvent(Event:new("HandledAsSwipe"))
-                end
-            end)
-            if not ok_cfg then
-                return orig_reader_config_show(self)
-            end
-            return true
-        end
-        local orig_swipe_config = ReaderConfig.onSwipeShowConfigMenu
-        ReaderConfig.onSwipeShowConfigMenu = function(self, ges)
-            local handled = orig_swipe_config(self, ges)
-            if handled and self.config_dialog and ges.ges == "pan" then
-                self.config_dialog.opened_by_pan = true
-            end
-            return handled
+            if canSkinReader() and self.config_dialog then return true end -- ya abierto: no apilar otro
+            return orig_reader_config_show(self)
         end
     end
 end
