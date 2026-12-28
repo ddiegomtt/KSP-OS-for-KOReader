@@ -26,6 +26,8 @@ local EXMBUpdater = {}
 EXMBUpdater.VERSION = "2.1.1"
 -- Se enseña una vez al estrenar versión: actualizar junto con VERSION
 EXMBUpdater.NEWS = {
+    "Memory Stick: en Ajustes, espacio libre, lo que ocupa cada carpeta y limpieza de los datos de libros borrados.",
+    "Fondo del libro: la portada se ve desenfocada y sin la onda, para que el menú se lea bien.",
     "Autores: nueva entrada en Biblioteca y Libros, con los libros de cada autor.",
     "Meguru en español: su panel, sus menús y sus avisos salen traducidos.",
     "Información de Meguru: el icono «i» abre una ficha con estilo PSP.",

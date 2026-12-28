@@ -562,31 +562,83 @@ function EXMBTheme:paintWave(bb, x, y, w, h)
     end
 end
 
--- Imagen de fondo del ítem (PIC1 de PSP): la portada ampliada y atenuada sobre la onda
+-- Imagen de fondo del ítem (PIC1 de PSP): la portada desenfocada en lugar de la onda.
+-- Nítida, su título se cruza con el menú; la miniatura tampoco da para pantalla completa.
 EXMBTheme.BACKDROP_KEY = "kspos_book_backdrop"
+-- Gris sobre el que se funde y tope de brillo para que el texto del menú siga leyéndose
+local BACKDROP_TONES = {
+    classic = { base = 0x22, limit = 0x60 },
+    silver  = { base = 0x77, limit = 0x99 },
+    paper   = { base = 0xFF, limit = 0xB4 },
+}
 
 function EXMBTheme.hasCover(filepath)
     return filepath and util.fileExists(EXMBTheme.coverCachePath(filepath))
 end
 
+-- Desenfoque suave de una imagen diminuta; devuelve su valor más claro (pick = max) u oscuro (min)
+local function blurTiny(img, pick)
+    local w, h = img:getWidth(), img:getHeight()
+    local px = {}
+    for i = 0, w * h - 1 do
+        local c = img:getPixel(i % w, math.floor(i / w)):getColorRGB32()
+        px[i] = { c.r, c.g, c.b }
+    end
+    for pass = 1, 6 do
+        for _, axis in ipairs({ 1, w }) do
+            local out = {}
+            for i = 0, w * h - 1 do
+                local pos, last = axis == 1 and i % w or math.floor(i / w), axis == 1 and w - 1 or h - 1
+                local a, b, c = px[pos > 0 and i - axis or i], px[i], px[pos < last and i + axis or i]
+                out[i] = { (a[1] + 2 * b[1] + c[1]) / 4, (a[2] + 2 * b[2] + c[2]) / 4, (a[3] + 2 * b[3] + c[3]) / 4 }
+            end
+            px = out
+        end
+    end
+    local peak
+    for i = 0, w * h - 1 do
+        local c = Blitbuffer.ColorRGB32(px[i][1], px[i][2], px[i][3], 0xFF)
+        img:setPixel(i % w, math.floor(i / w), c)
+        local v = c:getColor8().a
+        peak = peak and pick(peak, v) or v
+    end
+    return peak
+end
+
+-- Devuelve true si cubre la pantalla (la onda no hace falta)
 function EXMBTheme:paintBookBackdrop(bb, x, y, w, h, filepath)
-    local key = string.format("%s@%dx%d-%d", filepath, w, h, bb:getType())
+    local tone = BACKDROP_TONES[self:getTone()]
+    local key = string.format("%s@%dx%d-%d-%s", filepath, w, h, bb:getType(), self:getTone())
     if shared.backdrop_key ~= key then
         freeBackdrop()
         local ok, img = pcall(RenderImage.renderImageFile, RenderImage, EXMBTheme.coverCachePath(filepath), false)
         if not ok or not img then return end
+        local function scaleTo(iw, ih)
+            img = RenderImage:scaleBlitBuffer(img, math.ceil(iw), math.ceil(ih), true)
+        end
+        scaleTo(32, 32 * img:getHeight() / img:getWidth())
+        -- El punto más claro (o más oscuro en papel) decide cuánta portada se deja ver
+        local room = tone.limit - tone.base
+        local peak = blurTiny(img, room > 0 and math.max or math.min) - tone.base
+        local alpha = peak * room > 0 and math.min(0.55, room / peak) or 0.55
         local sc = math.max(w / img:getWidth(), h / img:getHeight())
-        img = RenderImage:scaleBlitBuffer(img, math.ceil(img:getWidth() * sc), math.ceil(img:getHeight() * sc), true)
-        -- Mismo formato que el destino: con otro, la mezcla en C aborta KOReader entero
-        shared.backdrop = Blitbuffer.new(w, h, bb:getType())
-        shared.backdrop:blitFrom(img, 0, 0, math.floor((img:getWidth() - w) / 2), math.floor((img:getHeight() - h) / 2), w, h)
-        shared.backdrop_key = key
+        scaleTo(img:getWidth() * sc, img:getHeight() * sc)
+        -- cover y mix, del mismo formato: si no, la mezcla en C aborta KOReader entero.
+        -- En pantallas grises, BB8 aunque el destino tenga más bits: es el único que se puede tramar
+        local bb_type = Screen:isColorEnabled() and bb:getType() or Blitbuffer.TYPE_BB8
+        local cover = Blitbuffer.new(w, h, bb_type)
+        cover:blitFrom(img, 0, 0, math.floor((img:getWidth() - w) / 2), math.floor((img:getHeight() - h) / 2), w, h)
         img:free()
+        local mix = Blitbuffer.new(w, h, bb_type)
+        mix:fill(Blitbuffer.Color8(tone.base))
+        mix:addblitFrom(cover, 0, 0, 0, 0, w, h, alpha)
+        cover:ditherblitFrom(mix, 0, 0, 0, 0, w, h) -- sin tramar, los 16 grises de e-ink salen a bandas
+        mix:free()
+        shared.backdrop = cover
+        shared.backdrop_key = key
     end
     local pic = shared.backdrop
-    pcall(blendUninverted, bb, x, y, w, h, function()
-        bb:addblitFrom(pic, x, y, 0, 0, w, h, self:isPaper() and 0.30 or 0.24)
-    end)
+    return (pcall(blendUninverted, bb, x, y, w, h, function() bb:blitFrom(pic, x, y, 0, 0, w, h) end))
 end
 
 ------------------------------------------------------------------------

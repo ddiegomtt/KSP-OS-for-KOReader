@@ -26,9 +26,10 @@
 
 - **Authentic Sony PSP XMB Home:** 9 categories (*Ajustes*, *Leyendo*, *Biblioteca*, *Libros*, *Manga*, *Archivos*, *Colecciones*, *Notas*, *Red*), top-left 90° geometric `KSP OS` logo, live clock, charging battery indicator, Wi-Fi and frontlight icons while they are on, and real **`ICON0`** book/manga covers with adaptive shadows & borders.
 - **Continue reading:** the book you left off is selected on power-on and after a long sleep, with progress and estimated time left.
-- **PIC1-style backdrop & book sleep screen:** resting on a book fades its cover in behind the list; the sleep screen shows cover, chapter and progress over the wave. Both can be turned off in *Configuración de KSP OS*.
+- **PIC1-style backdrop & book sleep screen:** resting on a book shows its cover, blurred, behind the list; the sleep screen shows cover, chapter and progress over the wave. Both can be turned off in *Configuración de KSP OS*.
 - **Search, sort, filter & series:** *Buscar y ordenar* in *Biblioteca*, *Libros* and *Manga* (title, author, last read, recently added; unread / reading / finished). Volumes are grouped by metadata or file name, and finishing one offers the next.
 - **Authors:** *Autores* in *Biblioteca* and *Libros* lists every author with their books.
+- **Memory Stick:** in *Ajustes*, see the free space and the size of each folder, and clean up the reading data and saved covers of deleted books.
 - **Notas:** browse and export highlights to `KSP_OS_subrayados.md`, jump back to the page, and review KOReader's *Vocabulary Builder* words as flash cards.
 - **9 Built-in 16-Gray E-Ink Silk Waves (Portrait & Landscape):** 3 wave families (**Horizonte**, **Niebla**, **Clásico**) × 3 tones (**Oscuro**, **Plata**, **Claro**) — zero pixelation/dithering on E-Ink, plus custom `.png`/`.jpg` wallpaper support in `<storage>/wallpapers` and an *Original* mode that changes the wave every month, like the PSP.
 - **Live Global Theme Contrast Slider (`0%–100%`):** in **`△ Opciones › Brillo, calidez y contraste`**, control **Brightness**, **Warmth**, **Frontlight toggle**, and a real-time FFI LUT **Theme Contrast** slider affecting the entire UI.

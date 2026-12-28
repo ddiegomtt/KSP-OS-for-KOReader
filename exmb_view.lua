@@ -25,6 +25,7 @@ local EXMBSkin = require("exmb_skin")
 local EXMBUpdater = require("exmb_updater")
 local Library = require("exmb_library")
 local Notes = require("exmb_notes")
+local Storage = require("exmb_storage")
 
 local EXMB_AUTOSTART_KEY = "exmb_autostart"
 
@@ -1172,6 +1173,12 @@ function XMBView:buildSettingsItems()
                 self:pushDrill("Configuración de KSP OS", loader(), loader)
             end,
         },
+        {
+            title = "Memory Stick",
+            sub = "Espacio libre, carpetas y limpieza ›",
+            icon = "sub_folder",
+            action = function() Storage.open(self) end,
+        },
     }
 
     -- Subdivisiones exactas del menú superior de KOReader en el mismo orden nativo
@@ -1820,11 +1827,10 @@ function XMBView:paintTo(bb, x, y)
     self.hit_items = {}
     self.theme:resetCoverQueue() -- solo se extraen las portadas visibles ahora
 
-    -- 1. Onda PSP 8-bit prerenderizada (classic / silver / paper)
-    self.theme:paintWave(bb, x, y, w, h)
-    if self.backdrop and self.backdrop == self:activeCover() then
-        self.theme:paintBookBackdrop(bb, x, y, w, h, self.backdrop)
-    end
+    -- 1. Portada del libro de fondo u onda PSP 8-bit prerenderizada (classic / silver / paper)
+    local covered = self.backdrop and self.backdrop == self:activeCover()
+        and self.theme:paintBookBackdrop(bb, x, y, w, h, self.backdrop)
+    if not covered then self.theme:paintWave(bb, x, y, w, h) end
 
     -- 2. Logo KSP OS arriba a la IZQUIERDA + reloj y batería PSP [|||] arriba a la DERECHA
     local logo_bottom = self.theme:paintKSPLogoTopLeft(bb, x, y, w)

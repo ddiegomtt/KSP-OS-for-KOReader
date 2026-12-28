@@ -103,6 +103,26 @@ co = coroutine.create(function()
         check(backdrop(1) == base and backdrop(3) == base, "fondo del libro igual con la pantalla girada")
     end
 
+    local function write(path, text)
+        local fh = io.open(path, "w")
+        fh:write(text)
+        fh:close()
+    end
+    local Storage = package.loaded["exmb_storage"]
+    local dir = require("datastorage"):getFullDataDir() .. "/cache/kspos_smoke"
+    require("util").makePath(dir .. "/Libro.sdr")
+    write(dir .. "/Libro.sdr/metadata.epub.lua", "return {}")
+    write(dir .. "/libro.mobi", "")
+    check(Storage.orphan(dir .. "/Libro.sdr", dir) == nil, "limpieza: el libro existe con otra extensión")
+    os.remove(dir .. "/libro.mobi")
+    local orphan = Storage.orphan(dir .. "/Libro.sdr", dir)
+    check(orphan ~= nil, "limpieza: detecta los datos de un libro borrado")
+    write(dir .. "/Libro.sdr/Libro.azw3f", "")
+    check(not Storage.remove(orphan), "limpieza: no toca las notas propias de Kindle")
+    os.remove(dir .. "/Libro.sdr/Libro.azw3f")
+    check(Storage.remove(orphan) and not require("util").pathExists(dir .. "/Libro.sdr"), "limpieza: borra los datos")
+    os.remove(dir)
+
     gesture("tap", 20, H - 20)
     check(top() ~= view, "Salir abre su diálogo")
     gesture("swipe", W / 2, H / 2, "east")
