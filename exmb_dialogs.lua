@@ -14,6 +14,7 @@ local lfs = require("libs/libkoreader-lfs")
 local util = require("util")
 
 local EXMBTheme = require("exmb_theme")
+local Library = require("exmb_library")
 
 local Dialogs = {}
 
@@ -62,6 +63,8 @@ function PSPDialog:onCloseWidget()
     if self.theme then self.theme:free() end
 end
 
+Dialogs.PSPDialog = PSPDialog
+
 ------------------------------------------------------------------------
 -- Helper: ajuste de líneas simple para sinopsis / mensajes largos
 ------------------------------------------------------------------------
@@ -91,6 +94,8 @@ local function wrapLines(text, face, max_w, max_lines)
     end
     return lines
 end
+
+Dialogs.wrapLines = wrapLines
 
 local function formatBytes(sz)
     if not sz or sz <= 0 then return "" end
@@ -136,6 +141,7 @@ function PSPBookInfoView:loadMetadataAndCover()
     if fp and util.fileExists(fp) then
         local sz = lfs.attributes(fp, "size")
         self.meta.size_str = formatBytes(sz)
+        self.info = Library.getReadingInfo(fp)
 
         if DocSettings:hasSidecarFile(fp) then
             local ok_ds, ds = pcall(DocSettings.open, DocSettings, fp)
@@ -263,8 +269,22 @@ function PSPBookInfoView:paintTo(bb, x, y)
     self.theme:paintText(bb, rx, line_y + s(62), f.cat, prog_str, c.fg, rw, c.shadow)
     self.theme:paintThinProgress(bb, rx, line_y + s(76), rw, math.max(4, s(5)), self.meta.pct)
 
+    -- Ficha estilo "Datos guardados" de PSP
+    local info = self.info or {}
+    local rows = {}
+    if info.last then table.insert(rows, { "Última lectura", os.date("%d/%m/%Y %H:%M", info.last) }) end
+    if info.total then table.insert(rows, { "Tiempo leído", Library.formatDuration(info.total) }) end
+    if info.left then table.insert(rows, { "Tiempo restante", "~ " .. Library.formatDuration(info.left) }) end
+    if (info.highlights or 0) > 0 then table.insert(rows, { "Subrayados", tostring(info.highlights) }) end
+    local data_y = line_y + s(84)
+    for _, row in ipairs(rows) do
+        data_y = data_y + s(24)
+        self.theme:paintText(bb, rx, data_y, f.sub, row[1], c.dim, math.floor(rw * 0.48), c.shadow)
+        self.theme:paintText(bb, rx + math.floor(rw * 0.5), data_y, f.sub, row[2], c.fg, math.floor(rw * 0.5), c.shadow)
+    end
+
     -- Sinopsis limpia flotando sobre la onda
-    local desc_y = math.max(cy + real_h + s(34), line_y + s(124))
+    local desc_y = math.max(cy + real_h + s(34), (#rows > 0 and data_y or line_y + s(90)) + s(34))
     local desc_text = (self.meta.description ~= "")
         and self.meta.description
         or ("Archivo: " .. (self.filepath or ""))
@@ -698,15 +718,26 @@ function PSPWallpaperPickerView:init()
         if cur_wp ~= "" and e.custom_path == cur_wp then
             self.focus_idx = i
             break
-        elseif cur_wp == "" and e.theme_preset == self.theme.theme then
+        elseif cur_wp == "" and e.theme_preset == self:getSavedPreset() then
             self.focus_idx = i
             break
         end
     end
 end
 
+function PSPWallpaperPickerView:getSavedPreset()
+    return EXMBTheme.isMonthTheme() and EXMBTheme.MONTH_THEME or self.theme.theme
+end
+
 function PSPWallpaperPickerView:buildEntries()
     local list = {
+        {
+            title = "Original · Color del mes",
+            sub = "Como en PSP: cambia solo el día 1 de cada mes",
+            theme_preset = EXMBTheme.MONTH_THEME,
+            custom_path = "",
+            icon = "cat_manga",
+        },
         {
             title = "Onda Horizonte · Oscuro",
             sub = "Onda S cristalina 16 grises E-Ink (V + H)",
@@ -823,7 +854,7 @@ function PSPWallpaperPickerView:applyEntry(entry)
             G_reader_settings:saveSetting(EXMBTheme.THEME_KEY, entry.theme_preset)
         end
         EXMBTheme.setCustomWallpaper("")
-        self.theme:setTheme(entry.theme_preset)
+        self.theme:setTheme(EXMBTheme.getSavedTheme())
     elseif entry.custom_path and entry.custom_path ~= "" then
         EXMBTheme.setCustomWallpaper(entry.custom_path)
     end
@@ -864,7 +895,7 @@ function PSPWallpaperPickerView:paintTo(bb, x, y)
         local ry = list_top + (vis - 1) * row_h + s(26)
         local is_active = (idx == self.focus_idx)
         local is_selected = (cur_wp ~= "" and e.custom_path == cur_wp)
-            or (cur_wp == "" and e.theme_preset == self.theme.theme)
+            or (cur_wp == "" and e.theme_preset == self:getSavedPreset())
 
         if is_active then
             self.theme:paintSublevelTriangle(bb, x + pad - s(16), ry - s(4))

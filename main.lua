@@ -318,12 +318,12 @@ function EXMB:showXMB()
         plugin_path = self.path,
         ui = self.ui,
         cat_index = last_cat_index,
-        onOpenBook = function(filepath)
+        onOpenBook = function(filepath, after_open)
             last_cat_index = view.cat_index or last_cat_index
             kspos_shell_active = true -- Al cerrar el libro volverá automáticamente a KSP OS!
             self.active_view = nil
             UIManager:close(view)
-            ReaderUI:showReader(filepath)
+            ReaderUI:showReader(filepath, nil, nil, nil, after_open)
         end,
         onCloseXMB = function()
             last_cat_index = view.cat_index or last_cat_index

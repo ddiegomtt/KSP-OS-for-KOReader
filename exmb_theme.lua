@@ -12,6 +12,9 @@ local ffi = require("ffi")
 local lfs = require("libs/libkoreader-lfs")
 local util = require("util")
 
+local Library = require("exmb_library")
+local ok_nm, NetworkMgr = pcall(require, "ui/network/manager")
+
 local EXMBTheme = {}
 
 ------------------------------------------------------------------------
@@ -274,8 +277,20 @@ function EXMBTheme.cycleBootStyle(plugin_path)
     return EXMBTheme.applyBootStyle(plugin_path, "horizon_dark")
 end
 
+-- "Original" de PSP: un fondo distinto cada mes
+EXMBTheme.MONTH_THEME = "month"
+local MONTH_THEMES = {
+    "mist_paper", "horizon_silver", "horizon_paper", "mist_silver", "paper", "silver",
+    "horizon_paper", "mist_silver", "mist_dark", "classic", "horizon_dark", "mist_dark",
+}
+
+function EXMBTheme.isMonthTheme()
+    return G_reader_settings:readSetting(EXMBTheme.THEME_KEY) == EXMBTheme.MONTH_THEME
+end
+
 function EXMBTheme.getSavedTheme()
     local raw = G_reader_settings and G_reader_settings:readSetting(EXMBTheme.THEME_KEY) or "classic"
+    if raw == EXMBTheme.MONTH_THEME then return MONTH_THEMES[tonumber(os.date("%m"))] end
     return EXMBTheme.normalizeTheme(raw)
 end
 
@@ -316,6 +331,13 @@ local function freeImage(img)
     pcall(img.free, img)
 end
 
+local function freeBackdrop()
+    if shared.backdrop then
+        shared.backdrop:free()
+        shared.backdrop, shared.backdrop_key = nil, nil
+    end
+end
+
 local function freeCover(key)
     local entry = shared.covers[key]
     if entry then
@@ -351,7 +373,7 @@ function EXMBTheme:isPaper()
 end
 
 function EXMBTheme:getLabel()
-    return EXMBTheme.THEME_LABELS[self.theme] or "Clásico · Oscuro"
+    return (EXMBTheme.isMonthTheme() and "Color del mes: " or "") .. EXMBTheme.THEME_LABELS[self.theme]
 end
 
 local COLORS = {
@@ -424,6 +446,7 @@ function EXMBTheme:getFonts(w, h)
 end
 
 function EXMBTheme:clearCache()
+    freeBackdrop()
     if shared.bg_widget then
         freeImage(shared.bg_widget)
         shared.bg_widget = nil
@@ -458,19 +481,24 @@ end
 
 -- La mezcla alfa en C ignora la inversión por software del modo noche: se pinta sobre
 -- la zona sin invertir y se vuelve a invertir, para que no salgan paneles y sombras en negativo.
+local function blendUninverted(bb, x, y, w, h, blend)
+    if not (bb.getInverse and bb:getInverse() == 1) then return blend() end
+    bb:setInverse(0)
+    bb:invertRect(x, y, w, h)
+    local ok, err = pcall(blend)
+    bb:invertRect(x, y, w, h)
+    bb:setInverse(1)
+    if not ok then error(err, 0) end
+end
+
 local function paintImage(img, bb, x, y)
     return pcall(function()
-        if not (img.alpha and bb.getInverse and bb:getInverse() == 1) then
+        if not img.alpha then
             img:paintTo(bb, x, y)
             return
         end
         local size = img:getSize()
-        bb:setInverse(0)
-        bb:invertRect(x, y, size.w, size.h)
-        local ok, err = pcall(img.paintTo, img, bb, x, y)
-        bb:invertRect(x, y, size.w, size.h)
-        bb:setInverse(1)
-        if not ok then error(err, 0) end
+        blendUninverted(bb, x, y, size.w, size.h, function() img:paintTo(bb, x, y) end)
     end)
 end
 
@@ -532,6 +560,33 @@ function EXMBTheme:paintWave(bb, x, y, w, h)
             shared.bg_key = nil
         end
     end
+end
+
+-- Imagen de fondo del ítem (PIC1 de PSP): la portada ampliada y atenuada sobre la onda
+EXMBTheme.BACKDROP_KEY = "kspos_book_backdrop"
+
+function EXMBTheme.hasCover(filepath)
+    return filepath and util.fileExists(EXMBTheme.coverCachePath(filepath))
+end
+
+function EXMBTheme:paintBookBackdrop(bb, x, y, w, h, filepath)
+    local key = string.format("%s@%dx%d-%d", filepath, w, h, bb:getType())
+    if shared.backdrop_key ~= key then
+        freeBackdrop()
+        local ok, img = pcall(RenderImage.renderImageFile, RenderImage, EXMBTheme.coverCachePath(filepath), false)
+        if not ok or not img then return end
+        local sc = math.max(w / img:getWidth(), h / img:getHeight())
+        img = RenderImage:scaleBlitBuffer(img, math.ceil(img:getWidth() * sc), math.ceil(img:getHeight() * sc), true)
+        -- Mismo formato que el destino: con otro, la mezcla en C aborta KOReader entero
+        shared.backdrop = Blitbuffer.new(w, h, bb:getType())
+        shared.backdrop:blitFrom(img, 0, 0, math.floor((img:getWidth() - w) / 2), math.floor((img:getHeight() - h) / 2), w, h)
+        shared.backdrop_key = key
+        img:free()
+    end
+    local pic = shared.backdrop
+    pcall(blendUninverted, bb, x, y, w, h, function()
+        bb:addblitFrom(pic, x, y, 0, 0, w, h, self:isPaper() and 0.30 or 0.24)
+    end)
 end
 
 ------------------------------------------------------------------------
@@ -620,14 +675,16 @@ function EXMBTheme:paintTopStrip(bb, x, y, w, left_title, right_text)
     local c = self:getColors()
     local f = self:getFonts(w, Screen:getHeight())
     local text_y = y + math.floor(bar_h * 0.68)
-    if left_title and left_title ~= "" then
-        self:paintText(bb, x + s(18), text_y, f.stat, left_title, c.fg, math.floor(w * 0.62), c.shadow)
-    end
+    local right_x
     if right_text and right_text ~= "" then
         local rw = RenderText:sizeUtf8Text(0, w, f.stat, right_text, true).x
-        self:paintText(bb, x + w - rw - s(18), text_y, f.stat, right_text, c.fg, nil, c.shadow)
+        right_x = x + w - rw - s(18)
+        self:paintText(bb, right_x, text_y, f.stat, right_text, c.fg, nil, c.shadow)
     else
-        self:paintStatusClock(bb, x, y, w, bar_h)
+        right_x = self:paintStatusClock(bb, x, y, w, bar_h).text_x
+    end
+    if left_title and left_title ~= "" then
+        self:paintText(bb, x + s(18), text_y, f.stat, left_title, c.fg, right_x - x - s(32), c.shadow)
     end
     return bar_h
 end
@@ -693,9 +750,10 @@ local function simpleHash(str)
     return string.format("%08x%08x", h1, h2)
 end
 
-local function coverCachePath(filepath)
+function EXMBTheme.coverCachePath(filepath)
     return DataStorage:getDataDir() .. "/cache/exmb_covers/" .. simpleHash(filepath) .. ".png"
 end
+local coverCachePath = EXMBTheme.coverCachePath
 
 function EXMBTheme:invalidateCoverCache(filepath)
     if not filepath then return end
@@ -731,6 +789,7 @@ local function extractCover(filepath)
         local ok_l, res = pcall(doc.loadDocument, doc, false)
         loaded = ok_l and res
     end
+    if loaded then Library.storeProps(filepath, doc) end -- ya está abierto: autor y serie salen gratis
     if loaded and doc.getCoverPageImage then
         local ok_c, cover_bb = pcall(doc.getCoverPageImage, doc)
         if ok_c and cover_bb then
@@ -924,6 +983,19 @@ function EXMBTheme:paintBattery(bb, bx, by, batt, is_charging)
     end
 end
 
+function EXMBTheme:getStatusIcons()
+    local icons = {}
+    if Device:hasFrontlight() then
+        local ok, on = pcall(function() return Device:getPowerDevice():isFrontlightOn() end)
+        if ok and on then table.insert(icons, "light") end
+    end
+    -- getWifiState es el estado que recuerda KOReader: no consulta el hardware en cada repintado
+    if ok_nm and Device:hasWifiToggle() and NetworkMgr.getWifiState and NetworkMgr:getWifiState() then
+        table.insert(icons, "wifi")
+    end
+    return icons
+end
+
 function EXMBTheme:paintStatusClock(bb, x, y, w, container_h, custom_y)
     local s = function(px) return Screen:scaleBySize(px) end
     local c = self:getColors()
@@ -959,14 +1031,26 @@ function EXMBTheme:paintStatusClock(bb, x, y, w, container_h, custom_y)
         or (y + math.max(s(32), math.floor(Screen:getHeight() * 0.06)))
 
     local right_x = x + w - margin_r
-    self:paintText(bb, right_x - pct_w - pct_gap - stat_w - batt_w - bolt_extra - (has_batt and s(8) or 0), stat_y, f.stat, status_str, c.fg, nil, c.shadow)
+    local clock_x = right_x - pct_w - pct_gap - stat_w - batt_w - bolt_extra - (has_batt and s(8) or 0)
+    -- Wi-Fi y luz frontal: solo aparecen mientras están encendidos
+    local left_x = clock_x
+    for _, name in ipairs(self:getStatusIcons()) do
+        local sz = s(22)
+        local img = self:_getImage(self.assets_dir .. "/ui/stat_" .. name .. (self:isPaper() and "_paper.png" or "_psp.png"), sz, sz, true, true, nil)
+        if img then
+            left_x = left_x - sz - s(6)
+            paintImage(img, bb, left_x, stat_y - s(17))
+        end
+    end
+    self:paintText(bb, clock_x, stat_y, f.stat, status_str, c.fg, nil, c.shadow)
     if has_batt then
         self:paintBattery(bb, right_x - pct_w - pct_gap - batt_w + s(4), stat_y - s(16), batt, is_charging)
         self:paintText(bb, right_x - pct_w, stat_y, f.stat, pct_str, c.fg, nil, c.shadow)
     end
 
     return {
-        x1 = x + w - math.max(stat_w + batt_w + bolt_extra + pct_w + pct_gap + s(32), s(185)) - margin_r,
+        x1 = math.min(left_x - s(16), x + w - s(185) - margin_r),
+        text_x = left_x,
         y1 = y,
         x2 = x + w,
         y2 = stat_y + s(20),
