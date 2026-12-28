@@ -1,4 +1,5 @@
 local Blitbuffer = require("ffi/blitbuffer")
+local BookInfo = require("apps/filemanager/filemanagerbookinfo")
 local DataStorage = require("datastorage")
 local Device = require("device")
 local DocSettings = require("docsettings")
@@ -204,6 +205,12 @@ function PSPBookInfoView:loadMetadataAndCover()
             pcall(doc.close, doc)
             EXMBTheme.dropRenderedPages()
         end
+        -- Lo que el usuario haya cambiado en KOReader o desde MangaDex manda sobre el archivo
+        local custom = BookInfo.extendProps({}, fp)
+        for _, key in ipairs({ "title", "authors", "description" }) do
+            if custom[key] then self.meta[key] = custom[key] end
+        end
+        self.meta.authors = self.meta.authors:gsub("\n", ", ")
     end
 end
 

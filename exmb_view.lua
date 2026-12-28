@@ -24,6 +24,7 @@ local Dialogs = require("exmb_dialogs")
 local EXMBSkin = require("exmb_skin")
 local EXMBUpdater = require("exmb_updater")
 local Library = require("exmb_library")
+local Metadata = require("exmb_metadata")
 local Notes = require("exmb_notes")
 local Storage = require("exmb_storage")
 
@@ -1526,6 +1527,16 @@ function XMBView:buildQuickItems()
                 })
             end,
         })
+        if Library.isComic(cur_item.filepath) or self.categories[self.cat_index].id == "manga" then
+            table.insert(q, {
+                title = "Metadatos",
+                sub = "Autor, géneros y sinopsis",
+                action = function()
+                    self.quick_open = false
+                    Metadata.open(self, cur_item.filepath)
+                end,
+            })
+        end
         table.insert(q, {
             title = "Eliminar archivo",
             sub = "Borra el libro y su .sdr",

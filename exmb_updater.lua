@@ -29,7 +29,8 @@ EXMBUpdater.NEWS = {
     "Memory Stick: en Ajustes, espacio libre, lo que ocupa cada carpeta y limpieza de los datos de libros borrados.",
     "Fondo del libro: la portada se ve desenfocada y sin la onda, para que el menú se lea bien.",
     "Autores: nueva entrada en Biblioteca y Libros, con los libros de cada autor.",
-    "Meguru en español: su panel, sus menús y sus avisos salen traducidos.",
+    "Metadatos de manga: con △ sobre un manga, búscalo en MangaDex y elige tú la ficha y los datos. El archivo no cambia y se puede deshacer.",
+    "Meguru en español al completo: panel, menús, ayudas, avisos y actualizador.",
     "Información de Meguru: el icono «i» abre una ficha con estilo PSP.",
     "Valor por defecto: en el panel inferior del lector, mantén pulsada una opción para usarla en los libros nuevos.",
     "Novedades: vuelve a ver esta lista en Ajustes › Configuración de KSP OS › Actualización del sistema.",
@@ -121,17 +122,22 @@ local function httpRequestWithRedirects(url, sink_factory, extra_headers, max_ho
             return nil, "Error HTTP " .. tostring(code or "red")
         end
     end
-    return nil, "Demasiadas redirecciones al conectar con GitHub"
+    return nil, "Demasiadas redirecciones"
 end
 
-local function fetchGitHubRelease(repo)
-    local api_url = "https://api.github.com/repos/" .. repo .. "/releases/latest"
-    local body_str, err = httpRequestWithRedirects(api_url, function()
+-- Cuerpo de la respuesta, o nil y el error
+function EXMBUpdater.fetchText(url, headers)
+    return httpRequestWithRedirects(url, function()
         local chunks = {}
         return socketutil.table_sink(chunks), function()
             return table.concat(chunks)
         end
-    end)
+    end, headers)
+end
+
+local function fetchGitHubRelease(repo)
+    local api_url = "https://api.github.com/repos/" .. repo .. "/releases/latest"
+    local body_str, err = EXMBUpdater.fetchText(api_url)
 
     if body_str then
         local ok_j, data = pcall(json.decode, body_str)
@@ -161,12 +167,7 @@ local function fetchGitHubRelease(repo)
 
     -- Fallback: si el repo aún no tiene Releases publicados, consultar tags
     local tags_url = "https://api.github.com/repos/" .. repo .. "/tags?per_page=1"
-    local tags_str, terr = httpRequestWithRedirects(tags_url, function()
-        local chunks = {}
-        return socketutil.table_sink(chunks), function()
-            return table.concat(chunks)
-        end
-    end)
+    local tags_str, terr = EXMBUpdater.fetchText(tags_url)
     if tags_str then
         local ok_t, tdata = pcall(json.decode, tags_str)
         if ok_t and type(tdata) == "table" and type(tdata[1]) == "table" and tdata[1].name then

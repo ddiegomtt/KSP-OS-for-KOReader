@@ -123,6 +123,17 @@ co = coroutine.create(function()
     check(Storage.remove(orphan) and not require("util").pathExists(dir .. "/Libro.sdr"), "limpieza: borra los datos")
     os.remove(dir)
 
+    local Metadata = package.loaded["exmb_metadata"]
+    local found = Metadata.parse([[{"data":[{"attributes":{"title":{"en":"Uno"},"altTitles":[{"es":"Un"}],"year":null,
+        "description":{"en":"No","es":"Sí [a](http://b)\n---\nEnlaces"},"tags":[]},"relationships":[
+        {"type":"author","attributes":{"name":"A"}},{"type":"artist","attributes":{"name":"B"}}]},{"attributes":{"title":{}}}]}]])
+    check(#found == 1 and found[1].values.authors == "A\nB" and found[1].values.description == "Sí a", "metadatos: lee la ficha")
+    check(Metadata.parse("<html>") == nil, "metadatos: respuesta no válida")
+    local new = { series = "Serie", authors = "Nuevo" }
+    local function changes(mode) return Metadata.changesFor("/x/Suelto.cbz", { authors = "Original" }, new, { series = "add", authors = mode }) end
+    check(changes("add").authors == nil and changes("add").series == "Serie", "metadatos: por defecto solo rellena lo vacío")
+    check(changes("replace").authors == "Nuevo", "metadatos: cambia lo que se pide")
+
     gesture("tap", 20, H - 20)
     check(top() ~= view, "Salir abre su diálogo")
     gesture("swipe", W / 2, H / 2, "east")
