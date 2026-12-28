@@ -121,7 +121,7 @@ function Library.storeProps(fp, doc)
     props = ok and type(props) == "table" and props or {}
     getIndex().books[fp] = {
         m = lfs.attributes(fp, "modification"),
-        a = props.authors and props.authors:gsub("%s*\n%s*", ", ") or nil,
+        a = props.authors, -- varios autores: uno por línea
         s = props.series,
         n = tonumber(props.series_index),
     }
@@ -216,6 +216,38 @@ function Library.seriesOf(fp)
             return series, tonumber(num)
         end
     end
+end
+
+-- Libros por autor, ordenado por nombre y con "Sin autor" al final: { { author, files }, ... }.
+-- Devuelve también cuántos faltan por leer. Los cómics no llevan autor legible y se omiten.
+-- shortcut: los coautores indexados antes de la 2.2 siguen juntos ("A, B") hasta que cambie el archivo
+function Library.byAuthor(files)
+    local groups, list, unknown, pending = {}, {}, { author = "Sin autor", files = {} }, 0
+    for _, f in ipairs(files) do
+        local authors = (getMeta(f.filepath) or {}).a or ""
+        if needsIndex(f.filepath) then
+            pending = pending + 1
+        elseif authors:find("%S") then
+            local seen = {}
+            for name in authors:gmatch("[^\n]+") do
+                name = util.trim(name)
+                local key = Library.fold(name)
+                if key ~= "" and not seen[key] then
+                    seen[key] = true
+                    if not groups[key] then
+                        groups[key] = { author = name, files = {}, key = key }
+                        table.insert(list, groups[key])
+                    end
+                    table.insert(groups[key].files, f)
+                end
+            end
+        elseif not COMIC_EXTS[extOf(f.filepath)] then
+            table.insert(unknown.files, f)
+        end
+    end
+    table.sort(list, function(a, b) return a.key < b.key end)
+    if #unknown.files > 0 then table.insert(list, unknown) end
+    return list, pending
 end
 
 -- Agrupa los archivos con serie común (mínimo 2). Conserva el orden de la primera aparición.

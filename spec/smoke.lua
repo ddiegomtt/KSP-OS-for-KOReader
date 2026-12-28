@@ -73,6 +73,19 @@ co = coroutine.create(function()
     local groups = Library.groupSeries(files)
     check(#groups == 2 and groups[1].files[3].title == "Akira 10", "tomos agrupados en orden numérico")
 
+    -- Autores: uno por línea en los metadatos, sin distinguir mayúsculas ni acentos
+    local function indexed(name, authors)
+        local item = Library.newItem("/m/" .. name .. ".epub")
+        Library.storeProps(item.filepath, { getProps = function() return { authors = authors } end })
+        return item
+    end
+    local authors, pending = Library.byAuthor({
+        indexed("Buenos presagios", "Terry Pratchett\nNeil Gaiman"), indexed("Mort", "TERRY PRATCHETT"),
+        indexed("Lazarillo"), Library.newItem("/m/Akira 1.cbz"),
+    })
+    check(#authors == 3 and pending == 0 and authors[1].author == "Neil Gaiman" and #authors[2].files == 2
+        and authors[3].author == "Sin autor" and #authors[3].files == 1, "libros agrupados por autor")
+
     if book then
         -- Portada de fondo en pantalla de grises (Kindle), y girada
         local Blitbuffer = require("ffi/blitbuffer")

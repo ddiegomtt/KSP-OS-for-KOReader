@@ -20,9 +20,19 @@ local ok_nm, NetworkMgr = pcall(require, "ui/network/manager")
 if not ok_nm then NetworkMgr = nil end
 
 local EXMBTheme = require("exmb_theme")
+local Dialogs = require("exmb_dialogs")
 
 local EXMBUpdater = {}
 EXMBUpdater.VERSION = "2.1.1"
+-- Se enseña una vez al estrenar versión: actualizar junto con VERSION
+EXMBUpdater.NEWS = {
+    "Autores: nueva entrada en Biblioteca y Libros, con los libros de cada autor.",
+    "Meguru en español: su panel, sus menús y sus avisos salen traducidos.",
+    "Información de Meguru: el icono «i» abre una ficha con estilo PSP.",
+    "Valor por defecto: en el panel inferior del lector, mantén pulsada una opción para usarla en los libros nuevos.",
+    "Novedades: vuelve a ver esta lista en Ajustes › Configuración de KSP OS › Actualización del sistema.",
+}
+EXMBUpdater.NEWS_KEY = "kspos_news_seen"
 EXMBUpdater.REPO_KEY = "kspos_github_repo"
 EXMBUpdater.DEFAULT_REPO = "ddiegomtt/KSP-OS-for-KOReader"
 
@@ -171,6 +181,20 @@ local function fetchGitHubRelease(repo)
     end
 
     return nil, err or terr or "No se encontraron versiones en el repositorio."
+end
+
+function EXMBUpdater.showNews(plugin_path)
+    G_reader_settings:saveSetting(EXMBUpdater.NEWS_KEY, EXMBUpdater.VERSION)
+    local view
+    view = Dialogs.PSPInfoView:new{
+        plugin_path = plugin_path,
+        theme_id = EXMBTheme.getSavedTheme(),
+        header = "Novedades",
+        title = "KSP OS v" .. EXMBUpdater.VERSION,
+        paragraphs = EXMBUpdater.NEWS,
+        actions = { { label = "✕ Continuar", cb = function() UIManager:close(view) end } },
+    }
+    UIManager:show(view, "flashui")
 end
 
 local function wrapLines(text, face, max_w, max_lines)

@@ -92,10 +92,15 @@ function XMBView:onShow()
     self:scheduleBackdrop()
 end
 
--- Al entrar en una lista el foco va al primer libro, no a "Buscar y ordenar"
+-- Al entrar en una lista el foco va al primer libro, no a "Buscar y ordenar" ni a "Autores"
 function XMBView:resetIndex()
-    local items = self:getActiveItems()
-    self.item_index = (items[1] and items[1].is_tool and #items > 1) and 2 or 1
+    self.item_index = 1
+    for i, it in ipairs(self:getActiveItems()) do
+        if not it.is_tool then
+            self.item_index = i
+            break
+        end
+    end
 end
 
 -- Al despertar tras un rato, lo normal es seguir leyendo: vuelve al último libro
@@ -655,6 +660,17 @@ function XMBView:listBooks(dirs, exts)
         },
     }
 
+    if exts ~= MANGA_EXTS then
+        table.insert(items, {
+            title = "Autores",
+            sub = "Libros de cada autor ›",
+            icon = "cat_books",
+            is_tool = true,
+            action = function() self:openAuthors(paths, exts) end,
+        })
+    end
+    local tools = #items
+
     local folders, files, seen = {}, {}, {}
     if wanted ~= "all" then
         files = Library.filter(Library.walk(paths, exts), wanted)
@@ -673,15 +689,13 @@ function XMBView:listBooks(dirs, exts)
     end
     -- Autor y serie de los libros nunca abiertos se leen en segundo plano, una sola vez por libro
     if Library.isGrouping() or Library.getSort() == "author" then
-        Library.startIndexing(files,
-            function() return os.time() - (self.last_input or 0) >= 2 and not self.suspended_at end,
-            function() self:reloadKeepingItem() end)
+        self:indexBooks(files)
     end
 
     Library.sortByTitle(folders)
     for _, f in ipairs(folders) do table.insert(items, f) end
     for _, f in ipairs(self:arrangeBooks(files)) do table.insert(items, f) end
-    if #items == 1 then
+    if #items == tools then
         table.insert(items, wanted == "all"
             and { title = "Biblioteca vacía", sub = "Copia libros o mangas en Books / Mangas", icon = "sub_folder" }
             or { title = "Ningún libro coincide", sub = "Filtro: " .. Library.FILTER_LABELS[wanted], icon = "sub_folder" })
@@ -689,11 +703,55 @@ function XMBView:listBooks(dirs, exts)
     return items
 end
 
+function XMBView:indexBooks(files)
+    Library.startIndexing(files,
+        function() return os.time() - (self.last_input or 0) >= 2 and not self.suspended_at end,
+        function() self:reloadKeepingItem() end)
+end
+
+function XMBView:openAuthors(paths, exts)
+    local function back(sub)
+        return { title = "Volver", sub = sub, icon = "sub_back", action = function() self:popDrill() end }
+    end
+    local loader = function()
+        local authors, pending = Library.byAuthor(Library.walk(paths, exts))
+        local items = { back(pending > 0 and string.format("Leyendo datos de %d libros…", pending) or "Ver la lista") }
+        for _, g in ipairs(authors) do
+            table.insert(items, {
+                title = g.author,
+                sub = #g.files == 1 and "1 libro ›" or #g.files .. " libros ›",
+                icon = "sub_folder",
+                cover = g.files[1].filepath,
+                action = function()
+                    local books = function()
+                        local files = {}
+                        for _, f in ipairs(g.files) do
+                            if util.fileExists(f.filepath) then table.insert(files, f) end
+                        end
+                        files = self:arrangeBooks(files, true)
+                        table.insert(files, 1, back("Ver todos los autores"))
+                        return files
+                    end
+                    self:pushDrill(g.author, books(), books)
+                end,
+            })
+        end
+        if #items == 1 and pending == 0 then
+            table.insert(items, { title = "Sin libros", sub = "Los cómics no indican autor", icon = "sub_folder" })
+        end
+        return items
+    end
+    self:pushDrill("Autores", loader(), loader)
+    self.drill_stack[#self.drill_stack].uses_index = true
+    self:indexBooks(Library.walk(paths, exts))
+end
+
 -- Terminó el índice: recoloca la lista sin mover al usuario del libro en el que está
 function XMBView:reloadKeepingItem()
-    if #self.drill_stack > 0 then
+    local drill = self.drill_stack[#self.drill_stack]
+    if drill then
         self.categories[self.cat_index].items = nil
-        return
+        if not drill.uses_index then return end
     end
     local current = self:getActiveItems()[self.item_index]
     self:refreshCurrentDrill()
@@ -867,9 +925,9 @@ function XMBView:buildSystemUpdateItems()
         },
         {
             title = "Versión instalada: KSP OS v" .. EXMBUpdater.VERSION,
-            sub = (Device.model or "KOReader") .. " · Assets PSP 16-grises prerenderizados",
+            sub = "Ver las novedades de esta versión ›",
             icon = "ic_info",
-            action = function() end,
+            action = function() EXMBUpdater.showNews(self.plugin_path) end,
         },
     }
 end

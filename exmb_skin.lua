@@ -17,6 +17,7 @@ local EXMBTheme = require("exmb_theme")
 local Library = require("exmb_library")
 local Dialogs = require("exmb_dialogs")
 local ReaderUI_PSP = require("exmb_reader_ui")
+local Meguru = require("exmb_meguru")
 
 local ok_im, InfoMessage = pcall(require, "ui/widget/infomessage")
 if not ok_im then InfoMessage = nil end
@@ -40,6 +41,8 @@ local ok_rs, ReaderStatus = pcall(require, "apps/reader/modules/readerstatus")
 
 local ok_cd, ConfigDialog = pcall(require, "ui/widget/configdialog")
 if not ok_cd then ConfigDialog = nil end
+
+Meguru.addTranslations()
 
 local EXMBSkin = {}
 EXMBSkin.SKIN_NOTIF_KEY = "exmb_skin_notifications"
@@ -848,9 +851,10 @@ function EXMBSkin.install(plugin_path)
                 local col_w = math.floor((w - pad_x * 2) / #btns)
                 for i, b in ipairs(btns) do
                     local bx = pad_x + (i - 1) * col_w
-                    local lw = RenderText:sizeUtf8Text(0, col_w - s(16), f.title, b.label, true).x
+                    local face = RenderText:sizeUtf8Text(0, w, f.title, b.label, true).x > col_w - s(16) and f.sub or f.title
+                    local lw = RenderText:sizeUtf8Text(0, col_w - s(16), face, b.label, true).x
                     local lx = bx + math.floor((col_w - lw) / 2)
-                    theme:paintText(bb, lx, by, f.title, b.label, b.primary and c.fg or c.dim, col_w - s(16), c.shadow)
+                    theme:paintText(bb, lx, by, face, b.label, b.primary and c.fg or c.dim, col_w - s(16), c.shadow)
                     if b.primary then
                         bb:paintRect(lx, by + s(8), lw, math.max(2, s(2)), c.line)
                     end
@@ -1155,6 +1159,7 @@ function EXMBSkin.install(plugin_path)
             if want_native or class ~= ConfigDialog or not (o and o.ui and o.config_options) or not canSkinReader() then
                 return orig_config_dialog_new(class, o)
             end
+            Meguru.skinInfo(skin_plugin_path, canSkinReader)
             local ok_cfg, dialog = pcall(function()
                 return ReaderUI_PSP.PSPConfigDialog:new{
                     plugin_path = skin_plugin_path,

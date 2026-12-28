@@ -28,12 +28,13 @@
 - **Continue reading:** the book you left off is selected on power-on and after a long sleep, with progress and estimated time left.
 - **PIC1-style backdrop & book sleep screen:** resting on a book fades its cover in behind the list; the sleep screen shows cover, chapter and progress over the wave. Both can be turned off in *Configuración de KSP OS*.
 - **Search, sort, filter & series:** *Buscar y ordenar* in *Biblioteca*, *Libros* and *Manga* (title, author, last read, recently added; unread / reading / finished). Volumes are grouped by metadata or file name, and finishing one offers the next.
+- **Authors:** *Autores* in *Biblioteca* and *Libros* lists every author with their books.
 - **Notas:** browse and export highlights to `KSP_OS_subrayados.md`, jump back to the page, and review KOReader's *Vocabulary Builder* words as flash cards.
 - **9 Built-in 16-Gray E-Ink Silk Waves (Portrait & Landscape):** 3 wave families (**Horizonte**, **Niebla**, **Clásico**) × 3 tones (**Oscuro**, **Plata**, **Claro**) — zero pixelation/dithering on E-Ink, plus custom `.png`/`.jpg` wallpaper support in `<storage>/wallpapers` and an *Original* mode that changes the wave every month, like the PSP.
 - **Live Global Theme Contrast Slider (`0%–100%`):** in **`△ Opciones › Brillo, calidez y contraste`**, control **Brightness**, **Warmth**, **Frontlight toggle**, and a real-time FFI LUT **Theme Contrast** slider affecting the entire UI.
-- **PSP Reader, Meguru & System Dialog Skin:** zero-ghosting `"flashui"` region refresh on bottom/top reader menus (EPUB, PDF, and Meguru's 5 curated tabs), plus Sony PSP styling for KOReader notifications, *"Opening book..."*, confirmations, and live USB/MTP transfer screens.
+- **PSP Reader, Meguru & System Dialog Skin:** zero-ghosting `"flashui"` region refresh on bottom/top reader menus (EPUB, PDF, and Meguru's 5 curated tabs), plus Sony PSP styling for KOReader notifications, *"Opening book..."*, confirmations, and live USB/MTP transfer screens. Meguru's panel, menus, and book information are shown in Spanish when KOReader is. Long-press an option in the bottom panel to make it the default.
 - **Subdivided Settings:** dedicated **Configuración de KSP OS** separated cleanly from KOReader's native top-menu tabs.
-- **Built-in GitHub OTA Updater:** check, download, and install updates right from your e-reader (**Ajustes › Configuración de KSP OS › Actualización del sistema**).
+- **Built-in GitHub OTA Updater:** check, download, and install updates right from your e-reader (**Ajustes › Configuración de KSP OS › Actualización del sistema**). What's new is shown once after each update.
 
 ---
 
