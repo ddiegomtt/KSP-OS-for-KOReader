@@ -23,7 +23,7 @@ local EXMBTheme = require("exmb_theme")
 local Dialogs = require("exmb_dialogs")
 
 local EXMBUpdater = {}
-EXMBUpdater.VERSION = "2.1.1"
+EXMBUpdater.VERSION = "2.2.0"
 -- Se enseña una vez al estrenar versión: actualizar junto con VERSION
 EXMBUpdater.NEWS = {
     "Memory Stick: en Ajustes, espacio libre, lo que ocupa cada carpeta y limpieza de los datos de libros borrados.",
