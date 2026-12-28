@@ -176,20 +176,19 @@ function PSPConfigDialog:getTopMenu()
     return self.ui and self.ui.menu and self.ui.menu.menu_container
 end
 
+-- La zona se calcula tras pintar: el alto del panel cambia con el número de filas de cada pestaña
 function PSPConfigDialog:refreshMenuRegion(flash)
-    local h = self.dimen.h
-    local top_y = self.scrim_y or math.floor(h * 0.44)
-    if self.prev_scrim_y and self.prev_scrim_y < top_y then
-        top_y = self.prev_scrim_y
-    end
-    top_y = math.max(0, top_y - Screen:scaleBySize(16))
-    local region = Geom:new{ x = 0, y = top_y, w = self.dimen.w, h = h - top_y }
-    UIManager:setDirty("all", flash and "flashui" or "ui", region)
+    local old_y = self.scrim_y
+    UIManager:setDirty("all", function()
+        -- Entera al abrir (franja del título) y con el menú superior abierto (su borde se mueve con el nuestro)
+        local top_y = (not old_y or self:getTopMenu()) and 0
+            or math.max(0, math.min(old_y, self.scrim_y or 0) - Screen:scaleBySize(16))
+        return flash and "flashui" or "ui", Geom:new{ x = 0, y = top_y, w = self.dimen.w, h = self.dimen.h - top_y }
+    end)
 end
 
 function PSPConfigDialog:onShowConfigPanel(index)
     local total = self.config_options and #self.config_options or 1
-    self.prev_scrim_y = self.scrim_y
     self.panel_index = math.max(1, math.min(index or 1, total))
     self.row_scroll = 0
     self:refreshMenuRegion(true)
@@ -296,6 +295,27 @@ function PSPConfigDialog:getVisibleRows()
 end
 
 -- Los márgenes izq/dcha son tablas {15, 15}
+-- Primera fuente con la que cabe el texto (la última si ninguna)
+local function fitFace(faces, text, max_w)
+    for _, face in ipairs(faces) do
+        if RenderText:sizeUtf8Text(0, math.huge, face, text, true).x <= max_w then return face end
+    end
+    return faces[#faces]
+end
+
+-- Reparte el ancho según lo que ocupa cada opción. Devuelve nil si no caben ni con letra pequeña.
+local function layoutChoices(faces, texts, area_w, min_gap)
+    for _, face in ipairs(faces) do
+        local widths, total = {}, 0
+        for i, text in ipairs(texts) do
+            widths[i] = RenderText:sizeUtf8Text(0, math.huge, face, text, true).x
+            total = total + widths[i]
+        end
+        local gap = math.floor((area_w - total) / #texts)
+        if gap >= min_gap then return face, widths, gap end
+    end
+end
+
 local function choiceText(v)
     if type(v) == "table" then return table.concat(v, " / ") end
     return tostring(v or "")
@@ -396,26 +416,31 @@ function PSPConfigDialog:paintTo(bb, x, y)
         local opt = item.opt
         local row_lbl = tostring((opt.name_text_func and opt.name_text_func(self.configurable, self.document))
             or opt.name_text or (opt.name == "font_size" and "Cuerpo de letra") or opt.name or "")
-        self.theme:paintText(bb, x + pad_x, ry, f.sub, row_lbl, item.enabled and c.sub or c.dim, label_col_w, c.shadow)
+        self.theme:paintText(bb, x + pad_x, ry, fitFace({ f.sub, f.small }, row_lbl, label_col_w), row_lbl, item.enabled and c.sub or c.dim, label_col_w, c.shadow)
 
         local choices = item.labels or item.vals or {}
         local nch = #choices
         local sel = self:findSelectedPos(opt, nch)
 
+        local ch_face, ch_widths, ch_gap
+        local ch_texts = {}
         if nch > 0 and nch <= 4 and not opt.buttonprogress then
+            for ci = 1, nch do ch_texts[ci] = choiceText(choices[ci]) end
+            ch_face, ch_widths, ch_gap = layoutChoices({ f.cat, f.sub, f.small }, ch_texts, val_area_w, s(12))
+        end
+
+        if ch_face then
             -- Controles horizontales limpios estilo PSP (sin cajas, subrayado blanco en el activo!)
-            local step_w = math.floor(val_area_w / nch)
+            local bx = val_x0
             for ci = 1, nch do
-                local ch_txt = choiceText(choices[ci])
                 local is_sel = (ci == sel)
-                local ch_face = is_sel and f.cat or f.sub
-                local bx = val_x0 + (ci - 1) * step_w
-                local cw = RenderText:sizeUtf8Text(0, step_w, ch_face, ch_txt, true).x
-                local lx = bx + math.max(0, math.floor((step_w - cw) / 2))
+                local cw = ch_widths[ci]
+                local step_w = cw + ch_gap
+                local lx = bx + math.floor(ch_gap / 2)
                 local col = (not item.enabled) and c.dim or (is_sel and c.fg or c.dim)
-                self.theme:paintText(bb, lx, ry, ch_face, ch_txt, col, step_w - s(4), c.shadow)
+                self.theme:paintText(bb, lx, ry, ch_face, ch_texts[ci], col, nil, c.shadow)
                 if is_sel and item.enabled then
-                    bb:paintRect(lx, ry + s(6), math.min(cw, step_w - s(4)), math.max(2, s(2)), c.line)
+                    bb:paintRect(lx, ry + s(6), cw, math.max(2, s(2)), c.line)
                 end
                 if item.enabled then
                     table.insert(self.hits, {
@@ -423,19 +448,21 @@ function PSPConfigDialog:paintTo(bb, x, y)
                         cb = function() self:applyOptionChoice(opt, ci) end,
                     })
                 end
+                bx = bx + step_w
             end
         elseif nch > 0 then
             -- Selector numérico / multipaso limpio: ◄   valor   ►
             local cur_lbl = choiceText(choices[sel] or self:getOptionCurrentValue(opt))
             local left_str = "◄"
             local right_str = "►"
-            local lw_c = RenderText:sizeUtf8Text(0, val_area_w, f.cat, cur_lbl, true).x
+            local val_face = fitFace({ f.cat, f.sub, f.small }, cur_lbl, val_area_w - s(76))
+            local lw_c = math.min(val_area_w - s(76), RenderText:sizeUtf8Text(0, math.huge, val_face, cur_lbl, true).x)
             local mid_x = val_x0 + math.floor((val_area_w - lw_c) / 2)
 
             self.theme:paintText(bb, val_x0 + s(10), ry, f.cat, left_str, item.enabled and c.fg or c.dim, nil, c.shadow)
-            self.theme:paintText(bb, mid_x, ry, f.cat, cur_lbl, item.enabled and c.fg or c.dim, val_area_w - s(64), c.shadow)
+            self.theme:paintText(bb, mid_x, ry, val_face, cur_lbl, item.enabled and c.fg or c.dim, val_area_w - s(76), c.shadow)
             if item.enabled then
-                bb:paintRect(mid_x, ry + s(6), math.min(lw_c, val_area_w - s(64)), math.max(2, s(2)), c.line)
+                bb:paintRect(mid_x, ry + s(6), lw_c, math.max(2, s(2)), c.line)
             end
             self.theme:paintText(bb, x + w - pad_x - s(24), ry, f.cat, right_str, item.enabled and c.fg or c.dim, nil, c.shadow)
 
@@ -471,6 +498,7 @@ function PSPConfigDialog:paintTo(bb, x, y)
 end
 
 function PSPConfigDialog:onTap(arg, ges)
+    self.opened_by_pan = nil
     local tx, ty = ges.pos.x, ges.pos.y
     if ty > (self.top_h or 0) and ty < (self.scrim_y or 0) then
         UIManager:close(self)
@@ -487,6 +515,11 @@ end
 
 function PSPConfigDialog:onSwipe(arg, ges)
     local dir = ges.direction
+    if self.opened_by_pan then
+        -- Final del mismo gesto que abrió el panel (KOReader lo abre ya con el dedo en movimiento)
+        self.opened_by_pan = nil
+        if dir == "north" then return true end
+    end
     if dir == "south" then
         if self.row_scroll > 0 then
             self.row_scroll = self.row_scroll - 1
@@ -755,9 +788,11 @@ function PSPReaderTopMenu:getCurrentEntries()
 end
 
 function PSPReaderTopMenu:refreshTopMenuRegion(flash)
-    local bot_y = self.panel_bottom or math.floor(self.dimen.h * 0.62)
-    local region = Geom:new{ x = 0, y = 0, w = self.dimen.w, h = math.min(self.dimen.h, bot_y + Screen:scaleBySize(12)) }
-    UIManager:setDirty("all", flash and "flashui" or "ui", region)
+    local old_y = self.panel_bottom or 0
+    UIManager:setDirty("all", function()
+        local bot_y = math.max(old_y, self.panel_bottom or self.dimen.h) + Screen:scaleBySize(12)
+        return flash and "flashui" or "ui", Geom:new{ x = 0, y = 0, w = self.dimen.w, h = math.min(self.dimen.h, bot_y) }
+    end)
 end
 
 function PSPReaderTopMenu:activateEntry(item)
@@ -998,6 +1033,10 @@ function PSPReaderTopMenu:onSwipe(arg, ges)
     end
     if dir == "north" then
         return self:onClose()
+    elseif dir == "south" then
+        -- Al abrir deslizando, KOReader muestra el menú con el "pan" y al levantar el dedo llega este
+        -- "swipe": si se deja pasar, el panel inferior lo toma como orden de cerrar los dos
+        return true
     elseif dir == "west" then
         local tabs = self.visible_tabs or {}
         for nxt = self.tab_index + 1, #tabs do

@@ -1077,6 +1077,14 @@ function EXMBSkin.install(plugin_path)
             end
             return true
         end
+        local orig_swipe_config = ReaderConfig.onSwipeShowConfigMenu
+        ReaderConfig.onSwipeShowConfigMenu = function(self, ges)
+            local handled = orig_swipe_config(self, ges)
+            if handled and self.config_dialog and ges.ges == "pan" then
+                self.config_dialog.opened_by_pan = true
+            end
+            return handled
+        end
     end
 end
 
