@@ -12,7 +12,7 @@
 
 ## Compatible Devices / Dispositivos compatibles
 
-**KSP OS `v2.0.0`** automatically adapts storage roots, screen aspect ratios, frontlight/warmth ranges, USB transfer (`KindleMTP` / `USBMS`), hardware buttons, and color/E-Ink buffers (`BB8`, `RGB32`, `RGB24`) across:
+**KSP OS `v2.0.3`** automatically adapts storage roots, screen aspect ratios, frontlight/warmth ranges, USB transfer (`KindleMTP` / `USBMS`), hardware buttons, and color/E-Ink buffers (`BB8`, `RGB32`, `RGB24`) across:
 
 - **Kindle** (Paperwhite, Oasis, Scribe, Basic, Colorsoft — includes optional Upstart boot splash & autostart)
 - **Kobo** (Clara, Libra, Sage, Forma, Elipsa, Colour — full hardware page-turn button & USBMS support)
@@ -35,7 +35,7 @@
 
 ## Installation / Instalación
 
-1. Download **`KSP-OS-v2.0.0.zip`** from [Releases](https://github.com/ddiegomtt/KSP-OS-for-KOReader/releases).
+1. Download **`KSP-OS-v2.0.3.zip`** from [Releases](https://github.com/ddiegomtt/KSP-OS-for-KOReader/releases).
 2. Extract the **`kspos.koplugin`** folder into your KOReader `plugins/` directory:
    - **Kindle:** `/mnt/us/koreader/plugins/kspos.koplugin`
    - **Kobo:** `.adds/koreader/plugins/kspos.koplugin`
