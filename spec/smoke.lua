@@ -111,6 +111,13 @@ co = coroutine.create(function()
         check(ui.menu.menu_container and ui.config.config_dialog, "deslizar hacia abajo deja abierto el menú superior")
         gesture("swipe", W / 2, H * 0.1, "north")
         check(top() == ui, "deslizar hacia arriba lo cierra")
+
+        -- Meguru 1.10+ crea su panel por su cuenta, sin pasar por ReaderConfig
+        local own = require("ui/widget/configdialog"):new{
+            ui = ui, document = ui.document, configurable = ui.document.configurable, config_options = ui.config.options,
+        }
+        check(own.onOpenNative ~= nil, "panel propio de un plugin con aspecto PSP")
+        own.theme:free()
     end
     print(fails == 0 and "KSPOS TODO OK" or ("KSPOS " .. fails .. " FALLOS"))
     UIManager:quit(fails == 0 and 0 or 1)
