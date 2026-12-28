@@ -1,8 +1,11 @@
 local Blitbuffer = require("ffi/blitbuffer")
 local Device = require("device")
+local DocSettings = require("docsettings")
+local DocumentRegistry = require("document/documentregistry")
 local Event = require("ui/event")
 local Geom = require("ui/geometry")
 local GestureRange = require("ui/gesturerange")
+local ImageWidget = require("ui/widget/imagewidget")
 local InputContainer = require("ui/widget/container/inputcontainer")
 local Notification = require("ui/widget/notification")
 local RenderText = require("ui/rendertext")
@@ -11,6 +14,7 @@ local UIManager = require("ui/uimanager")
 local util = require("util")
 
 local EXMBTheme = require("exmb_theme")
+local Library = require("exmb_library")
 local Dialogs = require("exmb_dialogs")
 local ReaderUI_PSP = require("exmb_reader_ui")
 
@@ -32,9 +36,12 @@ if not ok_rm then ReaderMenu = nil end
 local ok_rc, ReaderConfig = pcall(require, "apps/reader/modules/readerconfig")
 if not ok_rc then ReaderConfig = nil end
 
+local ok_rs, ReaderStatus = pcall(require, "apps/reader/modules/readerstatus")
+
 local EXMBSkin = {}
 EXMBSkin.SKIN_NOTIF_KEY = "exmb_skin_notifications"
 EXMBSkin.SKIN_SLEEP_KEY = "kspos_screensaver_enabled"
+EXMBSkin.SLEEP_BOOK_KEY = "kspos_sleep_book"
 EXMBSkin.SKIN_READER_KEY = "kspos_reader_skin_enabled"
 
 ------------------------------------------------------------------------
@@ -327,6 +334,7 @@ local orig_ss_setup = nil
 local orig_ss_expects_portrait = nil
 local orig_reader_menu_show = nil
 local orig_reader_config_show = nil
+local orig_end_of_book = nil
 local close_hooked = false
 local skin_theme = nil
 local skin_plugin_path = nil
@@ -532,6 +540,68 @@ function EXMBSkin.getSleepScreenFile()
     local fallback = skin_plugin_path .. "/assets/screensaver/sleep_classic_" .. orient .. ".png"
     if util.fileExists(fallback) then return fallback end
     return nil
+end
+
+-- Reposo con la lectura actual sobre la onda. Devuelve nil si no hay libro o su portada.
+function EXMBSkin.composeSleepBook(ui)
+    if not G_reader_settings:nilOrTrue(EXMBSkin.SLEEP_BOOK_KEY) then return nil end
+    local doc = ui.document
+    local file = doc and doc.file or G_reader_settings:readSetting("lastfile")
+    if not file or not util.fileExists(file) or DocumentRegistry:isImageFile(file) then return nil end
+    local ds = doc and ui.doc_settings
+    if not ds then
+        if not DocSettings:hasSidecarFile(file) then return nil end
+        ds = DocSettings:open(file)
+    end
+    if ds:isTrue("exclude_screensaver") then return nil end -- respeta la exclusión de KOReader
+    local cover_bb = ui.bookinfo and ui.bookinfo:getCoverImage(doc, file)
+    if not doc then EXMBTheme.dropRenderedPages() end
+    if not cover_bb then return nil end
+
+    local info = Library.getReadingInfo(file)
+    local props = ds:readSetting("doc_props") or {}
+    local title = props.title or select(2, util.splitFilePathName(file)):gsub("%.[^%.]+$", "")
+    local pct, chapter = info.pct or 0, nil
+    if doc then
+        local page = ui:getCurrentPage()
+        pct = page and page / math.max(1, doc:getPageCount()) or pct
+        chapter = page and ui.toc and ui.toc:getTocTitleByPage(page)
+    end
+
+    local w, h = Screen:getWidth(), Screen:getHeight()
+    local s = function(px) return Screen:scaleBySize(px) end
+    local theme = getSkinTheme()
+    local c, f = theme:getColors(), theme:getFonts(w, h)
+    local is_l = w > h
+    local bb = Blitbuffer.new(w, h, Screen.bb:getType())
+    local img = ImageWidget:new{
+        image = cover_bb,
+        image_disposable = true,
+        width = math.floor(w * (is_l and 0.30 or 0.56)),
+        height = math.floor(h * (is_l and 0.66 or 0.50)),
+        scale_factor = 0,
+        is_icon = true,
+    }
+    theme:paintWave(bb, 0, 0, w, h)
+    theme:paintKSPLogoTopLeft(bb, 0, 0, w)
+    local ok, bx, by, cw, ch = theme:paintCoverImage(bb, math.floor(w * (is_l and 0.25 or 0.5)), math.floor(h * (is_l and 0.52 or 0.42)), img)
+    if ok then bb:paintBorder(bx, by, cw, ch, math.max(2, s(2)), c.fg, 0) end
+    img:free()
+
+    local tw = math.floor(w * (is_l and 0.44 or 0.76))
+    local tx = is_l and math.floor(w * 0.48) or math.floor((w - tw) / 2)
+    local ty = is_l and math.floor(h * 0.42) or math.floor(h * 0.75)
+    theme:paintText(bb, tx, ty, f.title, title, c.fg, tw, c.shadow)
+    bb:paintRect(tx, ty + s(12), tw, math.max(2, s(2)), c.line)
+    local line = chapter and chapter ~= "" and chapter or props.authors
+    if line then theme:paintText(bb, tx, ty + s(40), f.sub, line, c.sub, tw, c.shadow) end
+    theme:paintThinProgress(bb, tx, ty + s(60), tw, math.max(4, s(5)), pct)
+    local progress = string.format("Leído %d%%", math.floor(pct * 100 + 0.5))
+    if info.left then progress = progress .. "  ·  Quedan ~ " .. Library.formatDuration(info.left) end
+    theme:paintText(bb, tx, ty + s(92), f.cat, progress, c.fg, tw, c.shadow)
+    theme:applyContrast(bb)
+    theme:releaseIfIdle()
+    return bb
 end
 
 ------------------------------------------------------------------------
@@ -967,13 +1037,18 @@ function EXMBSkin.install(plugin_path)
         orig_ss_setup = Screensaver.setup
         Screensaver.setup = function(self, event, event_message)
             orig_ss_setup(self, event, event_message)
-            if EXMBSkin.isScreensaverEnabled() then
+            if self.ui and EXMBSkin.isScreensaverEnabled() then
                 local img = EXMBSkin.getSleepScreenFile()
                 if img then
                     self.screensaver_type = "random_image"
                     self.image_file = img
                     if self.image and self.image.free then self.image:free() end
-                    self.image = nil
+                    -- En modo noche el salvapantallas ya reinvierte la imagen entera, portada incluida
+                    local night = Screen.night_mode
+                    Screen.night_mode = false
+                    local ok_book, book_bb = pcall(EXMBSkin.composeSleepBook, self.ui)
+                    Screen.night_mode = night
+                    self.image = ok_book and book_bb or nil
                     self.show_message = false
                     local tone = EXMBTheme.getToneOf(EXMBTheme.getSavedTheme())
                     self.screensaver_background = (tone == "paper") and "white" or "black"
@@ -990,6 +1065,40 @@ function EXMBSkin.install(plugin_path)
                 return false
             end
             return orig_ss_expects_portrait(self)
+        end
+    end
+
+    -- E. Al terminar un tomo, ofrecer el siguiente de la serie (solo si KOReader iba a preguntar)
+    if ok_rs and not orig_end_of_book then
+        orig_end_of_book = ReaderStatus.onEndOfBook
+        ReaderStatus.onEndOfBook = function(self)
+            local action = G_reader_settings:readSetting("end_document_action") or "pop-up"
+            local top = UIManager:getTopmostVisibleWidget() or {}
+            if action == "pop-up" and canSkinReader() and top.name ~= "end_document" then
+                local doc = self.ui.document
+                Library.storeProps(doc.file, doc)
+                local ok_n, next_file, next_title = pcall(Library.nextVolume, doc.file)
+                if ok_n and next_file then
+                    UIManager:show(Dialogs.PSPConfirmDialog:new{
+                        name = "end_document",
+                        plugin_path = skin_plugin_path,
+                        theme_id = EXMBTheme.getSavedTheme(),
+                        header = "Tomo terminado",
+                        message = "El siguiente de la serie es «" .. next_title .. "».",
+                        ok_text = "Marcar como leído y continuar",
+                        cancel_text = "Más opciones",
+                        onConfirm = function()
+                            self:markBook(true)
+                            Library.forgetStatus(doc.file)
+                            local ui = self.ui
+                            UIManager:nextTick(function() ui:switchDocument(next_file) end)
+                        end,
+                        onCancel = function() orig_end_of_book(self) end,
+                    })
+                    return true
+                end
+            end
+            return orig_end_of_book(self)
         end
     end
 
@@ -1076,6 +1185,14 @@ function EXMBSkin.install(plugin_path)
                 return orig_reader_config_show(self)
             end
             return true
+        end
+        local orig_swipe_config = ReaderConfig.onSwipeShowConfigMenu
+        ReaderConfig.onSwipeShowConfigMenu = function(self, ges)
+            local handled = orig_swipe_config(self, ges)
+            if handled and self.config_dialog and ges.ges == "pan" then
+                self.config_dialog.opened_by_pan = true
+            end
+            return handled
         end
     end
 end

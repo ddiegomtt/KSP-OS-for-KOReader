@@ -23,6 +23,8 @@ local EXMBTheme = require("exmb_theme")
 local Dialogs = require("exmb_dialogs")
 local EXMBSkin = require("exmb_skin")
 local EXMBUpdater = require("exmb_updater")
+local Library = require("exmb_library")
+local Notes = require("exmb_notes")
 
 local EXMB_AUTOSTART_KEY = "exmb_autostart"
 
@@ -67,7 +69,11 @@ local XMBView = InputContainer:extend{
 
 function XMBView:init()
     self.theme = EXMBTheme:new(self.plugin_path)
-    self.theme.on_covers_ready = function() UIManager:setDirty(self, "ui") end
+    self.theme.on_covers_ready = function()
+        UIManager:setDirty(self, "ui")
+        self:scheduleBackdrop()
+    end
+    self.backdrop_func = function() self:showBackdrop() end
     self.hit_cats = {}
     self.hit_items = {}
     self.hit_quick_rows = {}
@@ -77,7 +83,62 @@ function XMBView:init()
 
     self:updateLayoutMetrics()
     self:registerHardwareKeys()
+    Library.forgetStatus(G_reader_settings:readSetting("lastfile"))
     self:buildCategories()
+    self:resetIndex()
+end
+
+function XMBView:onShow()
+    self:scheduleBackdrop()
+end
+
+-- Al entrar en una lista el foco va al primer libro, no a "Buscar y ordenar"
+function XMBView:resetIndex()
+    local items = self:getActiveItems()
+    self.item_index = (items[1] and items[1].is_tool and #items > 1) and 2 or 1
+end
+
+-- Al despertar tras un rato, lo normal es seguir leyendo: vuelve al último libro
+local RESUME_AFTER = 10 * 60
+
+function XMBView:onSuspend()
+    self.suspended_at = os.time()
+end
+
+function XMBView:onResume()
+    local slept = self.suspended_at and os.time() - self.suspended_at or 0
+    self.suspended_at = nil
+    if slept < RESUME_AFTER or self.quick_open then return end
+    self.categories[self.cat_index].items = nil
+    self.cat_index = 2
+    self.categories[2].items = nil
+    self.drill_stack = {}
+    self:resetIndex()
+    self:triggerRefresh()
+end
+
+------------------------------------------------------------------------
+-- Fondo del libro (PIC1): aparece al detenerse en un libro con portada
+------------------------------------------------------------------------
+function XMBView:activeCover()
+    local item = self:getActiveItems()[self.item_index]
+    return item and (item.filepath or item.cover)
+end
+
+function XMBView:scheduleBackdrop()
+    UIManager:unschedule(self.backdrop_func)
+    if G_reader_settings:nilOrTrue(EXMBTheme.BACKDROP_KEY) then
+        UIManager:scheduleIn(1.5, self.backdrop_func)
+    end
+end
+
+function XMBView:showBackdrop()
+    local fp = self:activeCover()
+    if self.backdrop == fp or self.quick_open or not EXMBTheme.hasCover(fp) then return end
+    local stack = UIManager._window_stack
+    if not stack or stack[#stack].widget ~= self then return end
+    self.backdrop = fp
+    UIManager:setDirty(self, "ui")
 end
 
 function XMBView:registerHardwareKeys()
@@ -247,6 +308,8 @@ function XMBView:promptExitChoice()
 end
 
 function XMBView:onCloseWidget()
+    UIManager:unschedule(self.backdrop_func)
+    Library.stopIndexing()
     if self.theme then
         self.theme:free()
     end
@@ -393,45 +456,50 @@ end
 ------------------------------------------------------------------------
 -- Lectura de historial, carpetas y colecciones reales
 ------------------------------------------------------------------------
-function XMBView:readProgressText(filepath)
-    local ext = filepath:match("%.([^%.]+)$")
-    local ext_label = ext and ext:upper() or ""
-    if DocSettings:hasSidecarFile(filepath) then
-        local ok, ds = pcall(DocSettings.open, DocSettings, filepath)
-        if ok and ds then
-            local pct = ds:readSetting("percent_finished")
-            if pct then
-                local pct_str = string.format("Leído %d%%", math.floor(pct * 100 + 0.5))
-                return ext_label ~= "" and (pct_str .. "  ·  " .. ext_label) or pct_str
-            end
-        end
+function XMBView:readProgressText(item)
+    local parts = {}
+    local info = Library.getReadingInfo(item.filepath)
+    if info.status == "complete" then
+        table.insert(parts, "Terminado")
+    elseif info.pct then
+        local pct_str = string.format("Leído %d%%", math.floor(info.pct * 100 + 0.5))
+        table.insert(parts, item.is_last_read and ("Continuar · " .. pct_str) or pct_str)
+        if info.left then table.insert(parts, "Quedan ~ " .. Library.formatDuration(info.left)) end
     end
-    return ext_label
+    local ext = item.filepath:match("%.([^%.]+)$")
+    if ext and not info.left then table.insert(parts, ext:upper()) end -- con tiempo restante no cabe todo
+    if info.last and not info.left then table.insert(parts, os.date("%d/%m %H:%M", info.last)) end
+    return table.concat(parts, "  ·  ")
 end
 
 -- El progreso exige abrir el .sdr de cada libro: solo se lee para la fila activa
 function XMBView:getItemSub(item)
     if item.sub == nil and item.filepath then
-        local sub = self:readProgressText(item.filepath)
+        local sub = self:readProgressText(item)
         item.sub = sub ~= "" and sub or item.filepath
+    elseif item.sub == nil and item.series_files then
+        local read = 0
+        for _, f in ipairs(item.series_files) do
+            if Library.getStatus(f.filepath) == "complete" then read = read + 1 end
+        end
+        item.sub = string.format("Serie  ·  %d tomos  ·  %d %s ›", #item.series_files, read, read == 1 and "leído" or "leídos")
     end
     return item.sub
 end
 
 function XMBView:getRecentBooks()
-    local items = {}
+    local items, finished = {}, {}
     pcall(ReadHistory.reload, ReadHistory)
     for i, entry in ipairs(ReadHistory.hist or {}) do
         if i > 18 then break end
         if entry.file and util.fileExists(entry.file) then
-            local _, filename = util.splitFilePathName(entry.file)
-            table.insert(items, {
-                title = filename:gsub("%.[^%.]+$", ""),
-                icon = "sub_book",
-                filepath = entry.file,
-            })
+            -- Los terminados bajan al final: el primero es siempre el libro que se sigue leyendo
+            local list = Library.getStatus(entry.file) == "complete" and finished or items
+            table.insert(list, Library.newItem(entry.file))
         end
     end
+    if items[1] then items[1].is_last_read = true end
+    for _, it in ipairs(finished) do table.insert(items, it) end
     if #items == 0 then
         table.insert(items, {
             title = "Sin lecturas recientes",
@@ -442,20 +510,16 @@ function XMBView:getRecentBooks()
     return items
 end
 
-function XMBView:scanFolder(dir_path, extensions, include_back)
-    local folders, files = {}, {}
-    if lfs.attributes(dir_path, "mode") ~= "directory" then
-        return {
-            { title = "Carpeta no encontrada", sub = dir_path, icon = "sub_folder" },
-        }
-    end
-
+-- Carpetas y archivos de un directorio, sin ordenar
+function XMBView:readDir(dir_path, extensions)
+    local entries = {}
+    if lfs.attributes(dir_path, "mode") ~= "directory" then return entries end
     for name in lfs.dir(dir_path) do
         if name ~= "." and name ~= ".." and name:sub(1, 1) ~= "." and not name:match("%.sdr$") then
             local full = dir_path .. "/" .. name
             local mode = lfs.attributes(full, "mode")
             if mode == "directory" then
-                table.insert(folders, {
+                table.insert(entries, {
                     title = name,
                     sub = "Carpeta",
                     icon = "sub_folder",
@@ -479,7 +543,7 @@ function XMBView:scanFolder(dir_path, extensions, include_back)
                             or string.format("%d KB", math.max(1, math.floor(sz / 1024)))
                         sub = (ext_low ~= "" and (ext_low:upper() .. "  ·  ") or "") .. sz_str
                     end
-                    table.insert(files, {
+                    table.insert(entries, {
                         title = is_readable and name:gsub("%.[^%.]+$", "") or name,
                         sub = sub,
                         icon = is_readable and "sub_book" or "sub_folder",
@@ -491,8 +555,26 @@ function XMBView:scanFolder(dir_path, extensions, include_back)
         end
     end
 
-    table.sort(folders, function(a, b) return a.title:lower() < b.title:lower() end)
-    table.sort(files, function(a, b) return a.title:lower() < b.title:lower() end)
+    return entries
+end
+
+function XMBView:scanFolder(dir_path, extensions, include_back)
+    local folders, files = {}, {}
+    if lfs.attributes(dir_path, "mode") ~= "directory" then
+        return {
+            { title = "Carpeta no encontrada", sub = dir_path, icon = "sub_folder" },
+        }
+    end
+    for _, it in ipairs(self:readDir(dir_path, extensions)) do
+        table.insert(it.dirpath and folders or files, it)
+    end
+
+    Library.sortByTitle(folders)
+    if extensions then
+        files = self:arrangeBooks(files, true)
+    else
+        Library.sortByTitle(files)
+    end
 
     local items = {}
     if include_back then
@@ -510,6 +592,184 @@ function XMBView:scanFolder(dir_path, extensions, include_back)
         table.insert(items, { title = "Carpeta vacía", sub = dir_path, icon = "sub_folder" })
     end
     return items
+end
+
+-- Ordena los libros y agrupa los que forman serie.
+-- in_folder: si la carpeta entera ya es una serie, no se añade otro nivel.
+function XMBView:arrangeBooks(files, in_folder)
+    Library.sortFiles(files)
+    if not Library.isGrouping() then return files end
+    local list = Library.groupSeries(files)
+    if in_folder and #list == 1 and list[1].files then return list[1].files end
+    for i, g in ipairs(list) do
+        if g.files then
+            list[i] = {
+                title = g.series,
+                icon = "sub_folder",
+                cover = g.files[1].filepath,
+                series_files = g.files,
+                action = function() self:openSeries(g) end,
+            }
+        end
+    end
+    return list
+end
+
+function XMBView:openSeries(group)
+    local loader = function()
+        local items = {
+            { title = "Volver", sub = "Subir al nivel anterior", icon = "sub_back", action = function() self:popDrill() end },
+        }
+        for _, f in ipairs(group.files) do
+            if util.fileExists(f.filepath) then table.insert(items, f) end
+        end
+        return items
+    end
+    local items = loader()
+    self:pushDrill(group.series, items, loader)
+    -- Directo al primer tomo sin terminar
+    for i = 2, #items do
+        if Library.getStatus(items[i].filepath) ~= "complete" then
+            self.item_index = i
+            break
+        end
+    end
+end
+
+-- Listado principal de Biblioteca, Libros y Manga. dirs: { { ruta, etiqueta }, ... }
+function XMBView:listBooks(dirs, exts)
+    local wanted = Library.getFilter()
+    local paths = {}
+    for _, d in ipairs(dirs) do table.insert(paths, d[1]) end
+
+    local items = {
+        {
+            title = "Buscar y ordenar",
+            sub = Library.SORT_LABELS[Library.getSort()] .. "  ·  " .. Library.FILTER_LABELS[wanted] .. " ›",
+            icon = "ic_search",
+            is_tool = true,
+            action = function()
+                local loader = function() return self:buildLibraryTools(paths, exts) end
+                self:pushDrill("Buscar y ordenar", loader(), loader)
+            end,
+        },
+    }
+
+    local folders, files, seen = {}, {}, {}
+    if wanted ~= "all" then
+        files = Library.filter(Library.walk(paths, exts), wanted)
+    else
+        for _, d in ipairs(dirs) do
+            local dir, label = d[1], d[2]
+            for _, it in ipairs(self:readDir(dir, exts)) do
+                local path = it.dirpath or it.filepath
+                if not seen[path] then
+                    seen[path] = true
+                    if it.dirpath and label then it.sub = "Carpeta · " .. label end
+                    table.insert(it.dirpath and folders or files, it)
+                end
+            end
+        end
+    end
+    -- Autor y serie de los libros nunca abiertos se leen en segundo plano, una sola vez por libro
+    if Library.isGrouping() or Library.getSort() == "author" then
+        Library.startIndexing(files,
+            function() return os.time() - (self.last_input or 0) >= 2 and not self.suspended_at end,
+            function() self:reloadKeepingItem() end)
+    end
+
+    Library.sortByTitle(folders)
+    for _, f in ipairs(folders) do table.insert(items, f) end
+    for _, f in ipairs(self:arrangeBooks(files)) do table.insert(items, f) end
+    if #items == 1 then
+        table.insert(items, wanted == "all"
+            and { title = "Biblioteca vacía", sub = "Copia libros o mangas en Books / Mangas", icon = "sub_folder" }
+            or { title = "Ningún libro coincide", sub = "Filtro: " .. Library.FILTER_LABELS[wanted], icon = "sub_folder" })
+    end
+    return items
+end
+
+-- Terminó el índice: recoloca la lista sin mover al usuario del libro en el que está
+function XMBView:reloadKeepingItem()
+    if #self.drill_stack > 0 then
+        self.categories[self.cat_index].items = nil
+        return
+    end
+    local current = self:getActiveItems()[self.item_index]
+    self:refreshCurrentDrill()
+    for i, it in ipairs(self:getActiveItems()) do
+        if current and it.title == current.title and it.filepath == current.filepath then
+            self.item_index = i
+            break
+        end
+    end
+    UIManager:setDirty(self, "ui")
+end
+
+function XMBView:buildLibraryTools(paths, exts)
+    local function cycler(title, icon, key, list, labels, current)
+        return {
+            title = title,
+            sub = labels[current] .. "  (toca para cambiar)",
+            icon = icon,
+            action = function()
+                Library.cycle(key, list, current)
+                self:refreshCurrentDrill()
+                self:triggerRefresh()
+            end,
+        }
+    end
+    local grouping = Library.isGrouping()
+    return {
+        { title = "Volver", sub = "Ver la lista", icon = "sub_back", action = function() self:popDrill() end },
+        {
+            title = "Buscar…",
+            sub = "Por título, autor o serie",
+            icon = "ic_search",
+            action = function() self:promptSearch(paths, exts) end,
+        },
+        cycler("Ordenar por", "ic_toc", Library.SORT_KEY, Library.SORTS, Library.SORT_LABELS, Library.getSort()),
+        cycler("Mostrar", "ic_view", Library.FILTER_KEY, Library.FILTERS, Library.FILTER_LABELS, Library.getFilter()),
+        {
+            title = "Agrupar series",
+            sub = grouping and "● Activado" or "○ Desactivado",
+            icon = "cat_collections",
+            action = function()
+                G_reader_settings:saveSetting(Library.SERIES_KEY, not grouping)
+                self:refreshCurrentDrill()
+                self:triggerRefresh()
+            end,
+        },
+    }
+end
+
+function XMBView:promptSearch(paths, exts)
+    local InputDialog = require("ui/widget/inputdialog")
+    local dialog
+    dialog = InputDialog:new{
+        title = "Buscar en la biblioteca",
+        input_hint = "Título, autor o serie",
+        buttons = { {
+            { text = "Cancelar", id = "close", callback = function() UIManager:close(dialog) end },
+            { text = "Buscar", is_enter_default = true, callback = function()
+                local text = util.trim(dialog:getInputText())
+                if text == "" then return end
+                UIManager:close(dialog)
+                local loader = function()
+                    local found = Library.search(Library.walk(paths, exts), text)
+                    Library.sortFiles(found)
+                    table.insert(found, 1, { title = "Volver", sub = "Nueva búsqueda", icon = "sub_back", action = function() self:popDrill() end })
+                    if #found == 1 then
+                        table.insert(found, { title = "Sin resultados", sub = "«" .. text .. "»", icon = "ic_search" })
+                    end
+                    return found
+                end
+                self:pushDrill("«" .. text .. "»", loader(), loader)
+            end },
+        } },
+    }
+    UIManager:show(dialog)
+    dialog:onShowKeyboard()
 end
 
 function XMBView:getCollections()
@@ -623,6 +883,19 @@ function XMBView:buildKSPSettingsItems()
     local sleep_skin = EXMBSkin.isScreensaverEnabled()
     local reader_skin = EXMBSkin.isReaderSkinEnabled()
     local repo = EXMBUpdater.getRepo()
+    local function toggle(title, sub, icon, key)
+        local on = G_reader_settings:nilOrTrue(key)
+        return {
+            title = title,
+            sub = (on and "● Activado · " or "○ Desactivado · ") .. sub,
+            icon = icon,
+            action = function()
+                G_reader_settings:saveSetting(key, not on)
+                self:refreshCurrentDrill()
+                self:triggerRefresh()
+            end,
+        }
+    end
 
     local items = {
         {
@@ -682,6 +955,8 @@ function XMBView:buildKSPSettingsItems()
                 self:triggerRefresh()
             end,
         },
+        toggle("Reposo con tu lectura", "Portada, progreso y capítulo del último libro", "sub_book", EXMBSkin.SLEEP_BOOK_KEY),
+        toggle("Fondo del libro", "La portada aparece tras la lista al detenerte", "ic_view", EXMBTheme.BACKDROP_KEY),
         {
             title = "Notificaciones y avisos estilo PSP",
             sub = notif_skin and "● Activado (abriendo libro, avisos MTP, alertas PSP)" or "○ Desactivado (avisos nativos KOReader)",
@@ -889,7 +1164,8 @@ function XMBView:buildMangaItems(manga_dir)
             table.insert(items, it)
         end
     end
-    local scanned = self:scanFolder(manga_dir, MANGA_EXTS, false)
+    local scanned = self:listBooks({ { manga_dir } }, MANGA_EXTS)
+    table.insert(items, 1, table.remove(scanned, 1)) -- "Buscar y ordenar" siempre arriba
     for _, it in ipairs(scanned) do
         table.insert(items, it)
     end
@@ -955,64 +1231,9 @@ function XMBView:buildNetworkItems()
 end
 
 function XMBView:buildUnifiedLibraryItems()
-    local seen = {}
-    local folders, files = {}, {}
-
-    local function collectDir(dir_path, exts, tag_label)
-        if not dir_path or lfs.attributes(dir_path, "mode") ~= "directory" then return end
-        for name in lfs.dir(dir_path) do
-            if name ~= "." and name ~= ".." and name:sub(1, 1) ~= "." and not name:match("%.sdr$") then
-                local full = dir_path .. "/" .. name
-                if not seen[full] then
-                    seen[full] = true
-                    local mode = lfs.attributes(full, "mode")
-                    if mode == "directory" then
-                        table.insert(folders, {
-                            title = name,
-                            sub = tag_label and ("Carpeta · " .. tag_label) or "Carpeta",
-                            icon = "sub_folder",
-                            action = function()
-                                local loader = function()
-                                    return self:scanFolder(full, ALL_EXTS, true)
-                                end
-                                self:pushDrill(name, loader(), loader)
-                            end,
-                        })
-                    elseif mode == "file" then
-                        local ext = name:match("%.([^%.]+)$")
-                        if ext and exts[ext:lower()] then
-                            table.insert(files, {
-                                title = name:gsub("%.[^%.]+$", ""),
-                                icon = "sub_book",
-                                filepath = full,
-                            })
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    collectDir(self.books_dir, ALL_EXTS, "Libros")
-    if self.manga_dir ~= self.books_dir then
-        collectDir(self.manga_dir, ALL_EXTS, "Manga")
-    end
-
-    table.sort(folders, function(a, b) return a.title:lower() < b.title:lower() end)
-    table.sort(files, function(a, b) return a.title:lower() < b.title:lower() end)
-
-    local items = {}
-    for _, f in ipairs(folders) do table.insert(items, f) end
-    for _, f in ipairs(files) do table.insert(items, f) end
-
-    if #items == 0 then
-        table.insert(items, {
-            title = "Biblioteca vacía",
-            sub = "Copia libros o mangas en Books / Mangas",
-            icon = "sub_folder",
-        })
-    end
-    return items
+    local dirs = { { self.books_dir, "Libros" } }
+    if self.manga_dir ~= self.books_dir then table.insert(dirs, { self.manga_dir, "Manga" }) end
+    return self:listBooks(dirs, ALL_EXTS)
 end
 
 function XMBView:runBootAutostartScript(script_name, header_txt, msg_txt)
@@ -1111,10 +1332,11 @@ function XMBView:buildCategories()
         { id = "settings",    label = "Ajustes",     icon = "cat_settings",    refresh_fn = function() return self:buildSettingsItems() end },
         { id = "reading",     label = "Leyendo",     icon = "cat_reading",     refresh_fn = function() return self:getRecentBooks() end },
         { id = "library",     label = "Biblioteca",  icon = "cat_library",     refresh_fn = function() return self:buildUnifiedLibraryItems() end },
-        { id = "books",       label = "Libros",      icon = "cat_books",       refresh_fn = function() return self:scanFolder(self.books_dir, BOOK_EXTS, false) end },
+        { id = "books",       label = "Libros",      icon = "cat_books",       refresh_fn = function() return self:listBooks({ { self.books_dir } }, BOOK_EXTS) end },
         { id = "manga",       label = "Manga",       icon = "cat_manga",       refresh_fn = function() return self:buildMangaItems(self.manga_dir) end },
         { id = "files",       label = "Archivos",    icon = "sub_folder",      refresh_fn = function() return self:scanFolder(self.files_dir, nil, false) end },
         { id = "collections", label = "Colecciones", icon = "cat_collections", refresh_fn = function() return self:getCollections() end },
+        { id = "notes",       label = "Notas",       icon = "cat_notes",       refresh_fn = function() return Notes.buildItems(self) end },
         { id = "network",     label = "Red",         icon = "cat_network",     refresh_fn = function() return self:buildNetworkItems() end },
     }
 end
@@ -1168,6 +1390,9 @@ function XMBView:popDrill()
 end
 
 function XMBView:triggerRefresh()
+    self.last_input = os.time()
+    self.backdrop = nil
+    self:scheduleBackdrop()
     self.refresh_counter = self.refresh_counter + 1
     if self.refresh_counter >= 8 then
         self.refresh_counter = 0
@@ -1539,6 +1764,9 @@ function XMBView:paintTo(bb, x, y)
 
     -- 1. Onda PSP 8-bit prerenderizada (classic / silver / paper)
     self.theme:paintWave(bb, x, y, w, h)
+    if self.backdrop and self.backdrop == self:activeCover() then
+        self.theme:paintBookBackdrop(bb, x, y, w, h, self.backdrop)
+    end
 
     -- 2. Logo KSP OS arriba a la IZQUIERDA + reloj y batería PSP [|||] arriba a la DERECHA
     local logo_bottom = self.theme:paintKSPLogoTopLeft(bb, x, y, w)
@@ -1583,7 +1811,7 @@ function XMBView:paintTo(bb, x, y)
     local items   = self:getActiveItems()
     local has_covers = false
     for _, it in ipairs(items) do
-        if it.filepath then has_covers = true; break end
+        if it.filepath or it.cover then has_covers = true; break end
     end
 
     local focal_y  = math.floor(h * (is_l and 0.51 or 0.48))
@@ -1608,8 +1836,9 @@ function XMBView:paintTo(bb, x, y)
 
     for idx = math.max(1, self.item_index - 3), #items do
         local item = items[idx]
+        local cover = item.filepath or item.cover
         local diff = idx - self.item_index
-        local half = math.floor(((item.filepath and (diff == 0 and cov_bh or cov_sh)) or (diff == 0 and sub_big or sub_sm)) / 2)
+        local half = math.floor(((cover and (diff == 0 and cov_bh or cov_sh)) or (diff == 0 and sub_big or sub_sm)) / 2)
         local iy
         if diff < 0 then
             iy = math.max(math.floor(h * 0.13), prev_top + half) + (diff + 1) * prev_y
@@ -1621,14 +1850,14 @@ function XMBView:paintTo(bb, x, y)
         if (diff >= 0 or iy - half >= prev_top) and (not self.quick_open or diff == 0) then
             local is_active = (idx == self.item_index)
 
-            if item.filepath then
+            if cover then
                 -- Carátula real estilo PSP Game Menu (ICON0) con sombra prerenderizada y marco activo
                 local cw = is_active and cov_bw or cov_sw
                 local ch = is_active and cov_bh or cov_sh
                 if is_active and (self.quick_open or #self.drill_stack > 0) then
                     self.theme:paintSublevelTriangle(bb, icon_x - math.floor(cw / 2) - s(18), iy)
                 end
-                self.theme:paintBookCoverCard(bb, icon_x, iy, cw, ch, item.filepath, is_active)
+                self.theme:paintBookCoverCard(bb, icon_x, iy, cw, ch, cover, is_active)
             else
                 local sz = is_active and sub_big or sub_sm
                 if is_active and (self.quick_open or #self.drill_stack > 0) then
@@ -1693,9 +1922,9 @@ function XMBView:switchCategory(new_idx)
     if new_idx < 1 or new_idx > #self.categories or new_idx == self.cat_index then return end
     self.categories[self.cat_index].items = nil
     self.cat_index = new_idx
-    self.item_index = 1
     self.drill_stack = {}
-    self:refreshCurrentDrill()
+    Library.stopIndexing()
+    self:resetIndex()
     self:triggerRefresh()
 end
 

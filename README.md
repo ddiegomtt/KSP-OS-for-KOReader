@@ -12,7 +12,7 @@
 
 ## Compatible Devices / Dispositivos compatibles
 
-**KSP OS `v2.0.0`** automatically adapts storage roots, screen aspect ratios, frontlight/warmth ranges, USB transfer (`KindleMTP` / `USBMS`), hardware buttons, and color/E-Ink buffers (`BB8`, `RGB32`, `RGB24`) across:
+**KSP OS `v2.1.0`** automatically adapts storage roots, screen aspect ratios, frontlight/warmth ranges, USB transfer (`KindleMTP` / `USBMS`), hardware buttons, and color/E-Ink buffers (`BB8`, `RGB32`, `RGB24`) across:
 
 - **Kindle** (Paperwhite, Oasis, Scribe, Basic, Colorsoft — includes optional Upstart boot splash & autostart)
 - **Kobo** (Clara, Libra, Sage, Forma, Elipsa, Colour — full hardware page-turn button & USBMS support)
@@ -24,8 +24,12 @@
 
 ## Features / Características
 
-- **Authentic Sony PSP XMB Home:** 8 categories (*Ajustes*, *Leyendo*, *Biblioteca*, *Libros*, *Manga*, *Archivos*, *Colecciones*, *Red*), top-left 90° geometric `KSP OS` logo, live clock + charging battery indicator, and real **`ICON0`** book/manga covers with adaptive shadows & borders.
-- **9 Built-in 16-Gray E-Ink Silk Waves (Portrait & Landscape):** 3 wave families (**Horizonte**, **Niebla**, **Clásico**) × 3 tones (**Oscuro**, **Plata**, **Claro**) — zero pixelation/dithering on E-Ink, plus custom `.png`/`.jpg` wallpaper support in `<storage>/wallpapers`.
+- **Authentic Sony PSP XMB Home:** 9 categories (*Ajustes*, *Leyendo*, *Biblioteca*, *Libros*, *Manga*, *Archivos*, *Colecciones*, *Notas*, *Red*), top-left 90° geometric `KSP OS` logo, live clock, charging battery indicator, Wi-Fi and frontlight icons while they are on, and real **`ICON0`** book/manga covers with adaptive shadows & borders.
+- **Continue reading:** the book you left off is selected on power-on and after a long sleep, with progress and estimated time left.
+- **PIC1-style backdrop & book sleep screen:** resting on a book fades its cover in behind the list; the sleep screen shows cover, chapter and progress over the wave. Both can be turned off in *Configuración de KSP OS*.
+- **Search, sort, filter & series:** *Buscar y ordenar* in *Biblioteca*, *Libros* and *Manga* (title, author, last read, recently added; unread / reading / finished). Volumes are grouped by metadata or file name, and finishing one offers the next.
+- **Notas:** browse and export highlights to `KSP_OS_subrayados.md`, jump back to the page, and review KOReader's *Vocabulary Builder* words as flash cards.
+- **9 Built-in 16-Gray E-Ink Silk Waves (Portrait & Landscape):** 3 wave families (**Horizonte**, **Niebla**, **Clásico**) × 3 tones (**Oscuro**, **Plata**, **Claro**) — zero pixelation/dithering on E-Ink, plus custom `.png`/`.jpg` wallpaper support in `<storage>/wallpapers` and an *Original* mode that changes the wave every month, like the PSP.
 - **Live Global Theme Contrast Slider (`0%–100%`):** in **`△ Opciones › Brillo, calidez y contraste`**, control **Brightness**, **Warmth**, **Frontlight toggle**, and a real-time FFI LUT **Theme Contrast** slider affecting the entire UI.
 - **PSP Reader, Meguru & System Dialog Skin:** zero-ghosting `"flashui"` region refresh on bottom/top reader menus (EPUB, PDF, and Meguru's 5 curated tabs), plus Sony PSP styling for KOReader notifications, *"Opening book..."*, confirmations, and live USB/MTP transfer screens.
 - **Subdivided Settings:** dedicated **Configuración de KSP OS** separated cleanly from KOReader's native top-menu tabs.
@@ -35,7 +39,7 @@
 
 ## Installation / Instalación
 
-1. Download **`KSP-OS-v2.0.0.zip`** from [Releases](https://github.com/ddiegomtt/KSP-OS-for-KOReader/releases).
+1. Download **`KSP-OS-v2.1.0.zip`** from [Releases](https://github.com/ddiegomtt/KSP-OS-for-KOReader/releases).
 2. Extract the **`kspos.koplugin`** folder into your KOReader `plugins/` directory:
    - **Kindle:** `/mnt/us/koreader/plugins/kspos.koplugin`
    - **Kobo:** `.adds/koreader/plugins/kspos.koplugin`

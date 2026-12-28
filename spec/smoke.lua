@@ -58,6 +58,38 @@ co = coroutine.create(function()
     end
     check(require("document/doccache").cache:used_size() == 0, "las portadas no dejan páginas en la DocCache")
 
+    local Library = require("exmb_library")
+    local function series(path)
+        local name, num = Library.seriesOf(path)
+        return name and name .. "#" .. num
+    end
+    check(series("/m/One Piece 03 (2004) [ES].cbz") == "One Piece#3", "serie: número al final")
+    check(series("/m/Berserk Vol. 12.cbz") == "Berserk#12", "serie: Vol.")
+    check(series("/m/Vagabond/Tomo 10.cbz") == "Vagabond#10", "serie: nombre de la carpeta")
+    check(series("/m/Dune.epub") == nil, "sin serie")
+    local files = {}
+    for _, n in ipairs({ 10, 2, 1 }) do table.insert(files, Library.newItem("/m/Akira " .. n .. ".cbz")) end
+    table.insert(files, Library.newItem("/m/Dune.epub"))
+    local groups = Library.groupSeries(files)
+    check(#groups == 2 and groups[1].files[3].title == "Akira 10", "tomos agrupados en orden numérico")
+
+    if book then
+        -- Portada de fondo en pantalla de grises (Kindle), y girada
+        local Blitbuffer = require("ffi/blitbuffer")
+        local function backdrop(rotation)
+            local bb = Blitbuffer.new(rotation == 0 and 300 or 200, rotation == 0 and 200 or 300, Blitbuffer.TYPE_BB8)
+            bb:setRotation(rotation)
+            view.theme:paintBookBackdrop(bb, 0, 0, 300, 200, book)
+            local sum = {}
+            for i = 0, 9 do sum[i + 1] = bb:getPixel(i * 30, i * 20):getColor8().a end
+            bb:free()
+            return table.concat(sum, ",")
+        end
+        local base = backdrop(0)
+        check(base:find("[1-9]") ~= nil, "fondo del libro en grises")
+        check(backdrop(1) == base and backdrop(3) == base, "fondo del libro igual con la pantalla girada")
+    end
+
     gesture("tap", 20, H - 20)
     check(top() ~= view, "Salir abre su diálogo")
     gesture("swipe", W / 2, H / 2, "east")
@@ -72,6 +104,13 @@ co = coroutine.create(function()
         check(menu and cfg and menu.panel_bottom <= cfg.scrim_y, "menús superior e inferior sin solaparse")
         gesture("tap", W / 2, (menu.panel_bottom + cfg.scrim_y) / 2)
         check(top() == ui, "tocar entre los paneles cierra ambos")
+
+        -- Deslizar de verdad: KOReader abre con "pan" y al levantar el dedo llega además un "swipe"
+        gesture("pan", W / 2, H * 0.03, "south")
+        gesture("swipe", W / 2, H * 0.03, "south")
+        check(ui.menu.menu_container and ui.config.config_dialog, "deslizar hacia abajo deja abierto el menú superior")
+        gesture("swipe", W / 2, H * 0.1, "north")
+        check(top() == ui, "deslizar hacia arriba lo cierra")
     end
     print(fails == 0 and "KSPOS TODO OK" or ("KSPOS " .. fails .. " FALLOS"))
     UIManager:quit(fails == 0 and 0 or 1)
